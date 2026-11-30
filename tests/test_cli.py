@@ -755,6 +755,12 @@ def test_comfyui_graph_from_inspect_to_a_model(api, capsys, tmp_path):
     code, out, err = run(capsys, "model", "set", "portrait", "--from", str(described))
     assert code == 0, err
     assert state.regraphs[-1]["graph"] == changed and made["recipe"]["revision"] == 1
+    # Опубликованная модель: правка ждёт проверки площадки, модель на прежнем.
+    made.update(visibility="public", review="approved")
+    code, out, err = run(capsys, "model", "set", "portrait", "--from", str(described))
+    assert code == 0, err
+    assert "правка на проверке площадки" in out and made["recipe"]["revision"] == 1
+    assert "опубликована, правка на проверке" in out
 
     editor = tmp_path / "editor.json"
     editor.write_text(json.dumps({"nodes": [], "links": []}), encoding="utf-8")
@@ -786,45 +792,57 @@ def test_comfyui_node_sets(api, capsys, tmp_path):
 
 
 def test_comfyui_graph_runs_without_a_model(api, capsys, tmp_path, monkeypatch):
-    """Граф прогоняется на площадке без модели: веса из описания, входной файл
-    рядом с графом едет сам, ход печатается, файлы прогона сохраняются."""
+    """Граф прогоняется на площадке без модели общим механизмом (`looma run
+    looma/comfyui`): веса из описания, входной файл рядом с графом уходит через
+    /v1/files под именем латиницей, ход печатается, файлы прогона сохраняются."""
+    import re
+
     base, state = api
     login(base, capsys)
     monkeypatch.setattr("loomafloat.client.time.sleep", lambda s: None)
     graph = tmp_path / "workflow_api.json"
     graph.write_text(json.dumps({**GRAPH, "12": {"class_type": "LoadImage",
-                                                 "inputs": {"image": "cat.png"}}}),
+                                                 "inputs": {"image": "мой кот.png"}}}),
                      encoding="utf-8")
-    code, _out, err = run(capsys, "comfy", "run", str(graph))
+    code, _out, err = run(capsys, "run", "looma/comfyui", "--graph", str(graph))
     assert code == 1 and "sdxl.safetensors" in err and "weights" in err
     described = tmp_path / "portrait.comfy.yaml"
     described.write_text("graph: workflow_api.json\nweights:\n  - {folder: checkpoints, "
                          "repo: stabilityai/sdxl, file: sdxl.safetensors}\n", encoding="utf-8")
-    code, _out, err = run(capsys, "comfy", "run", str(graph), "--weights", str(described))
-    assert code == 1 and "cat.png" in err, "файла рядом нет — площадка называет, чего не хватает"
-    (tmp_path / "cat.png").write_bytes(b"\x89PNG cat")
+    code, _out, err = run(capsys, "run", "looma/comfyui", "--graph", str(graph),
+                          "--weights", str(described))
+    assert code == 1 and "мой кот.png" in err, "файла рядом нет — площадка называет, чего не хватает"
+    (tmp_path / "мой кот.png").write_bytes(b"\x89PNG cat")
     out_dir = tmp_path / "out"
-    code, out, err = run(capsys, "comfy", "run", str(described), "--out", str(out_dir))
+    code, out, err = run(capsys, "run", "looma/comfyui", "--graph", str(described),
+                         "--out", str(out_dir))
     assert code == 0, err
     sent = state.run_requests[-1]
     assert sent["description"].startswith("graph: workflow_api.json")
-    assert list(sent["files"]) == ["cat.png"] and "входные файлы: cat.png" in out
+    (name,) = sent["files"]
+    assert re.fullmatch(r"[A-Za-z0-9._-]+", name) and sent["graph"]["12"]["inputs"]["image"] == name, \
+        "имя файла латиницей, и граф называет его так же"
+    assert b"\x89PNG cat" in state.uploads[-1] and f"входные файлы: {name}" in out
     assert "узел 3, шаг 5 из 20" in out and "готово за 4 с: файлов 2" in out
     assert out.count("в очереди") == 1, "та же строка хода второй раз не печатается"
     saved = sorted(p.name for p in out_dir.iterdir())
     assert saved == ["0_9_ComfyUI_0.png", "1_15_prev.png"]
-    assert (out_dir / "0_9_ComfyUI_0.png").read_bytes().startswith(b"PNG:/files/run_")
+    assert (out_dir / "0_9_ComfyUI_0.png").read_bytes().startswith(b"PNG:/files/cmp_")
     assert "узел 14, text: [\"готово\"]" in out
+    assert "looma comfy inspect cmp_" in out and "looma model add имя --from" in out
     code, out, err = run(capsys, "comfy", "runs")
     assert code == 0 and "готово" in out
     run_id = out.split()[0]
     code, out, err = run(capsys, "comfy", "runs", run_id)
-    assert code == 0 and "файл 1: узел 15, prev.png (просмотр, 1 КБ)" in out
+    assert code == 0 and "файл 1: узел 15, prev.png (просмотр), 1 КБ" in out
+    # Прежняя команда — тот же прогон общим механизмом.
     code, out, err = run(capsys, "comfy", "run", str(described), "--no-wait")
-    assert code == 0 and "looma comfy runs run_" in out
-    queued = __import__("re").search(r"run_\d+", out).group(0)
+    assert code == 0 and "looma job cmp_" in out
+    queued = re.search(r"cmp_\d+", out).group(0)
     code, out, err = run(capsys, "comfy", "cancel", queued)
     assert code == 0 and "снято" in out
+    code, _out, err = run(capsys, "run", "looma/comfyui", "--graph", str(graph), "--set", "x=1")
+    assert code == 1 and "подставьте в граф" in err
 
 
 def test_editor_weights_feed_runs_without_weights(api, capsys, tmp_path, monkeypatch):
@@ -834,7 +852,9 @@ def test_editor_weights_feed_runs_without_weights(api, capsys, tmp_path, monkeyp
     login(base, capsys)
     monkeypatch.setattr("loomafloat.client.time.sleep", lambda s: None)
     code, out, _err = run(capsys, "comfy", "weights")
-    assert code == 0 and "свои веса: 0 из 100" in out and "looma/vae/sdxl_vae.safetensors" in out
+    assert code == 0 and "свои файлы (записи весов с папкой ComfyUI): 0" in out
+    assert "looma/vae/sdxl_vae.safetensors" in out and "looma weights" in out, \
+        "обёртка подсказывает, где теперь веса"
     code, _out, err = run(capsys, "comfy", "weights", "add", "stabilityai/sdxl/sdxl.safetensors")
     assert code == 1 and "--folder" in err
     code, out, _err = run(capsys, "comfy", "weights", "add", "stabilityai/sdxl/sdxl.safetensors",
@@ -844,7 +864,8 @@ def test_editor_weights_feed_runs_without_weights(api, capsys, tmp_path, monkeyp
                           "--folder", "checkpoints", "--revision", "e" * 40)
     assert code == 0 and "закреплён заново" in out and "коммит eeeeeeee" in out
     code, out, _err = run(capsys, "comfy", "weights")
-    assert "свои веса: 1 из 100" in out and "1  checkpoints  stabilityai/sdxl/sdxl.safetensors" in out
+    assert "свои файлы (записи весов с папкой ComfyUI): 1" in out
+    assert "1  checkpoints  stabilityai/sdxl/sdxl.safetensors" in out
     graph = tmp_path / "workflow_api.json"
     graph.write_text(json.dumps(GRAPH), encoding="utf-8")
     code, out, err = run(capsys, "comfy", "run", str(graph), "--out", str(tmp_path / "out"))
@@ -853,11 +874,11 @@ def test_editor_weights_feed_runs_without_weights(api, capsys, tmp_path, monkeyp
     code, out, _err = run(capsys, "comfy", "weights", "rm", "stabilityai/sdxl/sdxl.safetensors")
     assert code == 0 and "убран" in out
     code, _out, err = run(capsys, "comfy", "run", str(graph))
-    assert code == 1 and "ни в весах редактора" in err
+    assert code == 1 and "ни в ваших записях весов" in err
 
 
 def test_successful_run_becomes_a_model_draft(api, capsys, tmp_path, monkeypatch):
-    """`looma comfy inspect run_…`: граф прогона с площадки ложится рядом с
+    """`looma comfy inspect cmp_…`: граф прогона с площадки ложится рядом с
     черновиком описания, описание ссылается на него."""
     base, state = api
     login(base, capsys)
@@ -867,7 +888,7 @@ def test_successful_run_becomes_a_model_draft(api, capsys, tmp_path, monkeypatch
     graph.write_text(json.dumps(GRAPH), encoding="utf-8")
     code, out, err = run(capsys, "comfy", "run", str(graph), "--no-wait")
     assert code == 0, err
-    run_id = __import__("re").search(r"run_\d+", out).group(0)
+    run_id = __import__("re").search(r"cmp_\d+", out).group(0)
     described = tmp_path / "drafts" / "fox.comfy.yaml"
     described.parent.mkdir()
     code, out, err = run(capsys, "comfy", "inspect", run_id, "--write", str(described))
@@ -879,17 +900,18 @@ def test_successful_run_becomes_a_model_draft(api, capsys, tmp_path, monkeypatch
     assert code == 1 and "не перезаписывает" in err
 
 
-def test_editor_opens_with_a_one_time_address(api, capsys, monkeypatch):
-    """`looma comfy editor` берёт билет и открывает редактор; --no-wait — только адрес."""
+def test_editor_opens_by_its_address(api, capsys, monkeypatch):
+    """`looma comfy editor` открывает адрес редактора; вход — витрина и согласие."""
     base, _state = api
     login(base, capsys)
     opened = []
     monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url) or True)
     code, out, _err = run(capsys, "comfy", "editor")
-    assert code == 0 and opened == ["https://comfyui.apps.example.ru/login?ticket=t1"]
-    assert "открыт в браузере" in out
+    assert code == 0 and opened == ["https://comfyui.apps.example.ru/"]
+    assert "открыт в браузере" in out and "доступ к вашему каталогу" in out
     code, out, _err = run(capsys, "comfy", "editor", "--no-wait")
-    assert code == 0 and len(opened) == 1 and "login?ticket=t1" in out and "один раз" in out
+    assert code == 0 and len(opened) == 1 and "https://comfyui.apps.example.ru/" in out
+    assert "витрины" in out and "Сделать моделью" in out
 
 
 def test_submitted_node_set_goes_into_the_graph_description(api, capsys, tmp_path):
@@ -1070,3 +1092,37 @@ def test_access_lists_and_revokes_service_accesses(api, capsys):
     assert ("DELETE", "/api/market/consents/7") in [c[:2] for c in state.calls]
     code, out, _err = run(capsys, "access")
     assert "не действуют" in out
+
+
+def test_graph_recipe_add_show_and_model(api, capsys, tmp_path):
+    """Рецепт-граф ComfyUI: завести из описания, показать, сделать моделью
+    с описанием из файла; разбор графа рецепта по имени."""
+    base, state = api
+    login(base, capsys)
+    graph = tmp_path / "workflow_api.json"
+    graph.write_text(json.dumps(GRAPH), encoding="utf-8")
+    desc = tmp_path / "portrait.comfy.yaml"
+    desc.write_text("graph: workflow_api.json\noutput: {node: \"9\"}\n", encoding="utf-8")
+    sent = []
+    import loomafloat.client as client_mod
+
+    real = client_mod.send_json
+
+    def spy(method, url, body=None, **kw):
+        if url.endswith("/api/recipes") and method == "POST":
+            sent.append(body)
+            return {"ref": "anna/portrait", "version": 1, "kind": "graph"}
+        return real(method, url, body, **kw)
+
+    import pytest as _pytest
+    mp = _pytest.MonkeyPatch()
+    mp.setattr(client_mod, "send_json", spy)
+    try:
+        code, out, err = run(capsys, "recipe", "add", "portrait", "--from", str(desc))
+    finally:
+        mp.undo()
+    assert code == 0, err
+    assert sent[0]["kind"] == "graph" and sent[0]["graph"] == GRAPH
+    assert "output" in sent[0]["description"]
+    code, _out, err = run(capsys, "recipe", "add", "x", "--graph", str(graph), "--base", "m")
+    assert code == 1 and "рецепт чего" in err

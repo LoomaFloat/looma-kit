@@ -381,15 +381,28 @@ def test_agent_runs_a_comfyui_graph_without_a_model(session, monkeypatch):
     assert error and "weights" in text
     error, done = s.tool("looma_comfy_run", graph=str(graph), weights=str(described),
                          files={"cat.png": str(tmp / "photo.png")}, out=str(tmp / "out"))
-    assert not error and done["status"] == "completed" and done["files_sent"] == ["cat.png"]
+    assert not error and done["status"] == "succeeded" and done["files_sent"] == ["cat.png"]
     assert len(done["saved"]) == 2 and (tmp / "out" / "0_9_ComfyUI_0.png").exists()
-    error, queued = s.tool("looma_comfy_run", graph=str(described), wait=False,
-                           files={"cat.png": str(tmp / "photo.png")})
-    assert not error and queued["status"] == "queued"
+    assert done["ui"] == {"14": {"text": ["готово"]}}
+    error, queued = s.tool("looma_run", engine="looma/comfyui", graph=str(described),
+                           wait=False, files={"cat.png": str(tmp / "photo.png")})
+    assert not error and queued["status"] == "queued" and queued["id"].startswith("cmp_")
     error, listed = s.tool("looma_comfy_runs")
     assert not error and len(listed["runs"]) == 2
     error, cancelled = s.tool("looma_comfy_runs", id=queued["id"], cancel=True)
     assert not error and cancelled["status"] == "cancelled"
+
+
+def test_agent_opens_the_editor_for_a_person(session, monkeypatch):
+    """Ревью 6.1: у агента есть инструмент, который открывает редактор ComfyUI."""
+    s, _state, _tmp = session
+    opened = []
+    monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url) or True)
+    s.request("initialize", {"protocolVersion": "2025-03-26"})
+    assert "looma_comfy_editor" in {t["name"] for t in s.request("tools/list")["result"]["tools"]}
+    error, made = s.tool("looma_comfy_editor", open=False)
+    assert not error and made["url"] == "https://comfyui.apps.example.ru/" and not made["opened"]
+    assert "согласие" in made["how"] and opened == []
 
 
 def test_agent_fills_editor_weights_and_runs_without_listing_them(session, monkeypatch):
@@ -410,7 +423,7 @@ def test_agent_fills_editor_weights_and_runs_without_listing_them(session, monke
     graph.write_text(json.dumps({"4": {"class_type": "CheckpointLoaderSimple",
                                        "inputs": {"ckpt_name": "sdxl.safetensors"}}}))
     error, done = s.tool("looma_comfy_run", graph=str(graph), out=str(tmp / "out"))
-    assert not error and done["status"] == "completed"
+    assert not error and done["status"] == "succeeded"
     assert "weights" not in state.run_requests[-1], "веса не названы: их берёт площадка"
     error, gone = s.tool("looma_comfy_weights", action="remove", ref="stabilityai/sdxl/sdxl.safetensors")
     assert not error and gone["removed"] is True

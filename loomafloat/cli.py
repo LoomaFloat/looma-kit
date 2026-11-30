@@ -258,6 +258,10 @@ def _model_lines(entry: dict) -> list:
         replicas = row["replicas"]
         lines.append(f"  реплики: работает {replicas['running']}, держать всегда "
                      f"{replicas['min']}")
+        if (entry.get("recipe") or {}).get("recipe_ref"):
+            # Рецепт модели и его версия (граф ComfyUI, поля движка).
+            lines.append(f"  рецепт: {entry['recipe']['recipe_ref']} (looma recipe show "
+                         f"{entry['recipe']['recipe_ref'].split('@')[0]})")
         if (entry.get("recipe") or {}).get("own_node"):
             lines.append(f"  узел: только {entry['recipe']['own_node']}")
         elif row.get("own_nodes"):
@@ -267,6 +271,13 @@ def _model_lines(entry: dict) -> list:
         lines.append(f"  внимание: {row['note']}")
     if row.get("review_note"):
         lines.append(f"  отклонена: {row['review_note']}")
+    change = row.get("change") or {}
+    if change.get("status") == "pending":
+        lines.append("  правка на проверке площадки: до одобрения модель работает на прежнем "
+                     f"рецепте ({', '.join(change.get('changes') or []) or 'граф'})")
+    elif change.get("status") == "rejected":
+        lines.append(f"  правку отклонили: {change.get('reason') or 'причина не указана'}; "
+                     "модель на прежнем рецепте")
     return lines
 
 
@@ -305,13 +316,17 @@ def cmd_comfy(args) -> None:
                 opened = webbrowser.open(made["url"])
             except Exception:                        # noqa: BLE001 — браузера может не быть
                 opened = False
-        say(("редактор ComfyUI открыт в браузере" if opened else
-             "откройте в браузере (адрес годится один раз, пару минут):") + f"\n{made['url']}")
-        say("узлы — ядро и открытые наборы; веса загрузчиков — `looma comfy weights`; каждый "
-            "запуск — прогон, его видно в `looma comfy runs`")
+        say(("редактор ComfyUI открыт в браузере" if opened else "откройте в браузере:")
+            + f"\n{made['url']}")
+        say("вход учётной записью витрины Looma Float; в первый раз редактор попросит "
+            "разрешить ему доступ к вашему каталогу (отозвать: витрина, «Доступы сервисов»)")
+        say("узлы: ядро и открытые наборы; веса загрузчиков: `looma comfy weights`; каждый "
+            "запуск это прогон, его видно в `looma comfy runs`; меню Looma Float в редакторе: "
+            "«Сделать моделью», «Опубликовать граф»")
         return
     if not args.graph:
-        raise Stop("нужен граф: `looma comfy inspect workflow_api.json` или номер прогона run_…")
+        raise Stop("нужен граф: `looma comfy inspect workflow_api.json`, номер прогона cmp_… "
+                   "или рецепт-граф автор/рецепт")
     if args.write and Path(args.write).exists():
         raise Stop(f"{args.write} уже есть: черновик не перезаписывает файл")
     try:
@@ -349,6 +364,12 @@ def cmd_run(args) -> None:
             return
         if args.recipe and args.set:
             raise Stop("рецепт полями (--set) или записью (--recipe): что-то одно")
+        comfy = ops.is_comfy(args.engine)
+        if comfy:
+            return _comfy_compute(looma, args)
+        if getattr(args, "graph", None) or getattr(args, "weights", None):
+            raise Stop("--graph и --weights есть только у прогона графа ComfyUI: `looma run looma/comfyui "
+                       "--graph workflow_api.json`")
         recipe = ops.recipe_of(args.set) if args.set else None
         job = looma.compute(args.engine.strip(), recipe=recipe,
                             recipe_ref=ops.recipe_ref(looma, args.recipe) if args.recipe else "",
@@ -380,6 +401,72 @@ def cmd_run(args) -> None:
         raise Stop(str(exc)) from None
 
 
+def _comfy_compute(looma, args) -> None:
+    """Прогон графа ComfyUI общим механизмом: граф (или рецепт-граф), веса,
+    входные файлы через /v1/files, ход по узлам и шагам, выходы файлами."""
+    if args.set or args.input or getattr(args, "inputs", None):
+        raise Stop("у прогона ComfyUI входами служат сам граф и файлы: значения подставьте в граф, "
+                   "файлы — --file имя=путь")
+    graph_file = getattr(args, "graph", None)
+    if bool(graph_file) == bool(args.recipe):
+        raise Stop("что прогнать? --graph workflow_api.json (или описание.comfy.yaml), либо "
+                   "--recipe автор/рецепт-граф")
+    named = {}
+    for item in args.file or []:
+        name, sep, path = item.partition("=")
+        if not sep or not name.strip() or not path.strip():
+            raise Stop(f"--file {item}: нужно имя=путь, имя как в графе (cat.png=./cat.png)")
+        named[name.strip()] = path.strip()
+    recipe, recipe_ref, graph, files = None, "", None, {}
+    if graph_file:
+        recipe, source = ops.comfy_run_recipe(graph_file, getattr(args, "weights", "") or "")
+        graph, paths = ops.comfy_inputs(recipe["graph"], source.resolve().parent, named)
+        recipe["graph"] = graph
+    else:
+        recipe_ref = ops.recipe_ref(looma, args.recipe)
+        paths = {name: Path(path) for name, path in named.items()}
+    for name, path in paths.items():
+        files[name] = looma.upload(path)["id"]
+    if files:
+        say(f"входные файлы: {', '.join(sorted(files))}")
+    job = looma.compute(ops.COMFY_ENGINE, recipe=recipe, recipe_ref=recipe_ref, files=files,
+                        wait=False)
+    say(f"прогон {job.id}")
+    if args.no_wait:
+        say(f"{job.id}: {ops.compute_state(job.doc)}. Ход: `looma job {job.id}`")
+        return
+    shown = ""
+    while True:
+        line = ops.compute_state(job.doc)
+        if line != shown:
+            say(f"  {line}")
+            shown = line
+        if job.status in job.DONE:
+            break
+        time.sleep(2)
+        job.refresh()
+    if getattr(args, "json", False):
+        say(json.dumps(job.doc, ensure_ascii=False, indent=2))
+    if job.status != "succeeded":
+        raise Stop(f"прогон {job.id}: {ops.compute_state(job.doc)}")
+    out = Path(args.out or f"comfy-{job.id[-8:]}")
+    try:
+        saved = job.save_outputs(out)
+    except (OSError, LoomaError) as exc:
+        raise Stop(f"файлы прогона не сохранились: {exc}") from None
+    for path in saved:
+        say(f"  {path}")
+    if not saved:
+        say("  граф ничего не сохранил: у прогона нет файлов")
+    try:
+        for line in ops.ui_lines(json.loads(job.content()).get("ui") or {}):
+            say(line)
+    except (LoomaError, ValueError, AttributeError):
+        pass
+    say(f"модель из графа: `looma comfy inspect {job.id} --write имя.comfy.yaml`, затем "
+        "`looma model add имя --from имя.comfy.yaml`")
+
+
 def cmd_recipe(args) -> None:
     """Рецепты: список, show, add, copy, model, publish, unpublish, rm."""
     looma = _looma(args)
@@ -397,14 +484,22 @@ def cmd_recipe(args) -> None:
                        + ("<имя> --base <модель> --preset файл.json" if action == "add"
                           else "автор/рецепт"))
         if action == "add":
-            if bool(args.base) == bool(args.engine):
+            if sum(bool(x) for x in (args.base, args.engine, args.graph or args.from_)) != 1:
                 raise Stop("рецепт чего? --base <модель> --preset файл.json (настройка поверх "
-                           "модели) или --engine автор/движок --set поле=значение (поля движка)")
+                           "модели), --engine автор/движок --set поле=значение (поля движка) "
+                           "или --graph граф.json / --from описание.comfy.yaml (граф ComfyUI)")
+            graph, described = None, ""
+            if args.from_:
+                found = ops.read_comfy(args.from_)
+                graph, described = found["graph"], found["description"]
+            elif args.graph:
+                graph = ops.read_graph(args.graph)
             made = looma.recipes.add(ref, base=args.base or "",
                                      preset=ops.read_preset(args.preset) if args.preset else None,
                                      engine=args.engine or "",
                                      fields=ops.recipe_of(args.set) if args.set else None,
-                                     summary=args.summary or "")
+                                     summary=args.summary or "", graph=graph,
+                                     description=described)
             say(f"{made['ref']}: версия {made['version']}, черновик; модель: "
                 f"`looma recipe model {made['ref']} <имя>`")
             return
@@ -425,7 +520,19 @@ def cmd_recipe(args) -> None:
                     "с вашего разрешения")
             if doc.get("models"):
                 say(f"  модели: {', '.join(doc['models'])}")
-            content = doc.get("preset") if doc.get("kind") == "preset" else doc.get("fields")
+            if doc.get("kind") == "graph":
+                say("  граф: " + ", ".join(x for x in (
+                    "API-формат" if doc.get("graph") else "", "формат редактора"
+                    if doc.get("workflow") else "") if x)
+                    + ("" if doc.get("graph") else "; модель и прогон ждут API-формат: "
+                       "сохраните граф в редакторе ComfyUI снова"))
+                content = {k: doc[k] for k in ("output", "inputs", "weights", "extensions")
+                           if doc.get(k)}
+                if not content.get("output"):
+                    say(f"  описания модели нет: `looma comfy inspect {doc['ref']} --write "
+                        "имя.comfy.yaml`, потом `looma recipe model … --from имя.comfy.yaml`")
+            else:
+                content = doc.get("preset") if doc.get("kind") == "preset" else doc.get("fields")
             for line in json.dumps(content or {}, ensure_ascii=False, indent=2).splitlines():
                 say("    " + line)
             if len(doc.get("versions") or []) > 1:
@@ -443,7 +550,10 @@ def cmd_recipe(args) -> None:
                 raise Stop(f"как назвать модель? looma recipe model {ref} --name <имя>")
             more = {**({"summary": args.summary} if args.summary else {}),
                     **({"weights": ops.weight_ref(looma, args.weights)} if args.weights else {}),
-                    **({"repo": args.repo} if args.repo else {})}
+                    **({"repo": args.repo} if args.repo else {}),
+                    # Граф ComfyUI: описание модели из файла, граф — из рецепта.
+                    **({"description": ops.read_comfy_text(args.from_), "engine": "comfyui"}
+                       if args.from_ else {})}
             made = ops.add_entry(looma, {"name": args.name, "recipe": full, **more})
             for line in _model_lines(made):
                 say(line)
@@ -556,8 +666,14 @@ def cmd_weights(args) -> None:
         raise Stop(str(exc)) from None
 
 
+#: Подсказка `looma comfy weights`: команда осталась обёрткой над записями весов.
+WEIGHTS_HINT = ("веса графов ComfyUI это записи весов каталога: `looma weights` (список, add с "
+                "--folder, rm), в описании модели {entry: автор/веса, file}")
+
+
 def _comfy_weights(looma, args) -> None:
-    """Веса редактора: список, add — добавить файл, rm — убрать."""
+    """Файлы графов ComfyUI: список, add, rm. Обёртка над записями весов
+    (`looma weights`), оставлена для привычки и прежних скриптов."""
     what = (args.graph or "").strip()
     try:
         if what in ("", "list"):
@@ -566,6 +682,7 @@ def _comfy_weights(looma, args) -> None:
                 return say(json.dumps(doc, ensure_ascii=False, indent=2))
             for line in ops.weights_lines(doc):
                 say(line)
+            say(WEIGHTS_HINT)
             return
         if what == "add":
             if not args.ref or not args.folder:
@@ -578,99 +695,62 @@ def _comfy_weights(looma, args) -> None:
             verb = "закреплён заново" if made.get("updated") else "добавлен"
             say(f"{made['name']} {verb}: {made['folder']}, коммит {made['revision'][:8]}, "
                 f"{ops.size_text(made.get('size'))}. В графе: {made['name']!r}")
+            if made.get("entry"):
+                say(f"запись весов: {made['entry']}; в описании модели "
+                    f"{{entry: {made['entry'].split('@')[0]}, file: {made['file']}}}")
+            say(WEIGHTS_HINT)
             return
         if what in ("rm", "remove"):
             if not args.ref:
                 raise Stop("что убрать: `looma comfy weights rm <номер | владелец/репозиторий/файл>`")
             gone = looma.comfy.remove_weight(args.ref)
-            return say(f"{gone['name']} убран из весов редактора")
+            say(f"{gone['name']} убран: запись {str(gone.get('entry') or gone.get('id') or '')}"
+                " убрана, модели на ней работают дальше")
+            return say(WEIGHTS_HINT)
     except LoomaError as exc:
         raise Stop(str(exc)) from None
     raise Stop(f"weights {what}: бывает список (`looma comfy weights`), add и rm")
 
 
 def _comfy_runs(looma, args) -> None:
-    """Прогоны графа без модели: run — прогнать и дождаться, runs — свои
-    прогоны или один подробно, cancel — снять."""
+    """Прогоны графа без модели — общим механизмом прогонов: run — прогнать и
+    дождаться (как `looma run looma/comfyui`), runs — свои прогоны графов или
+    один подробно, cancel — снять."""
     try:
         if args.action == "runs":
             if args.graph:
-                doc = looma.comfy.run_status(args.graph)
+                job = looma.job(args.graph)
                 if args.json:
-                    return say(json.dumps(doc, ensure_ascii=False, indent=2))
-                for line in ops.run_lines(doc):
+                    return say(json.dumps(job.doc, ensure_ascii=False, indent=2))
+                for line in ops.job_lines(job.doc):
                     say(line)
                 return
-            found = looma.comfy.runs()
+            found = [doc for doc in looma.computes(limit=50)
+                     if ops.is_comfy((doc.get("detail") or {}).get("engine"))]
             if args.json:
                 return say(json.dumps(found, ensure_ascii=False, indent=2))
             if not found:
-                return say("прогонов нет: `looma comfy run граф.json --weights описание.comfy.yaml`")
+                return say("прогонов нет: `looma run looma/comfyui --graph граф.json "
+                           "--weights описание.comfy.yaml`")
             for doc in found:
-                say(f"{doc['id']}  {ops.run_state(doc)}")
+                say(f"{doc['id']}  {ops.compute_state(doc)}")
             return
         if args.action == "cancel":
             if not args.graph:
-                raise Stop("чей прогон снять? `looma comfy cancel run_…`")
-            return say(ops.run_state(looma.comfy.cancel_run(args.graph)))
+                raise Stop("чей прогон снять? `looma comfy cancel cmp_…`")
+            job = looma.job(args.graph).cancel()
+            return say(ops.compute_state(job.doc))
         if not args.graph:
-            raise Stop("нужен граф: `looma comfy run workflow_api.json --weights "
-                       "описание.comfy.yaml` или `looma comfy run описание.comfy.yaml`")
-        source = Path(args.graph)
-        description = ""
-        if source.suffix.lower() in (".yaml", ".yml"):
-            found = ops.read_comfy(source)
-            graph, description = found["graph"], found["description"]
-        else:
-            graph = ops.read_graph(source)
-            if args.weights:
-                description = ops.read_comfy_text(args.weights)
-        named = {}
-        for item in args.file or []:
-            name, sep, path = item.partition("=")
-            if not sep or not name.strip() or not path.strip():
-                raise Stop(f"--file {item}: нужно имя=путь, имя — как в графе (cat.png=./cat.png)")
-            named[name.strip()] = path.strip()
-        files = ops.run_files(graph, source.resolve().parent, named)
-        made = looma.comfy.run(graph, description=description, files=files)
+            raise Stop("нужен граф: `looma run looma/comfyui --graph workflow_api.json "
+                       "--weights описание.comfy.yaml` или `--graph описание.comfy.yaml`")
     except (ops.OpError, LoomaError) as exc:
         raise Stop(str(exc)) from None
-    if files:
-        say(f"входные файлы: {', '.join(sorted(files))}")
-    if args.no_wait:
-        say(f"{made['id']}: {ops.run_state(made)}. Ход: `looma comfy runs {made['id']}`")
-        return
-    say(f"прогон {made['id']}")
-    shown = [""]
+    # Прогон — общим механизмом прогонов: то же, что `looma run looma/comfyui`.
+    from types import SimpleNamespace
 
-    def progress(doc: dict) -> None:
-        # Площадка меняет и служебные поля (стадия раздачи): строку,
-        # которая уже на экране, второй раз не печатаем.
-        line = ops.run_state(doc, graph)
-        if line != shown[0]:
-            say(f"  {line}")
-            shown[0] = line
-
-    try:
-        done = looma.comfy.wait_run(made["id"], on_change=progress)
-    except LoomaError as exc:
-        raise Stop(str(exc)) from None
-    if args.json:
-        say(json.dumps(done, ensure_ascii=False, indent=2))
-    if done.get("status") != "completed":
-        raise Stop(ops.run_state(done))
-    out = Path(args.out or f"comfy-{done['id'][-8:]}")
-    try:
-        saved = ops.save_run(looma, done, out)
-    except (OSError, LoomaError) as exc:
-        raise Stop(f"файлы прогона не сохранились: {exc}") from None
-    for path in saved:
-        say(f"  {path}")
-    for line in ops.run_lines(done)[1:]:
-        if line.lstrip().startswith("узел"):
-            say(line)
-    if not saved:
-        say("  граф ничего не сохранил: у прогона нет файлов")
+    _comfy_compute(looma, SimpleNamespace(
+        graph=args.graph, weights=args.weights, file=args.file, recipe=None, set=None,
+        input=None, inputs=None, out=args.out, no_wait=args.no_wait, json=args.json))
 
 
 def cmd_engine(args) -> None:
@@ -1549,8 +1629,15 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="ответ целиком, JSON")
 
     p = command("run", cmd_run, "разовое вычисление: рецепт в запросе на движке, который "
-                                "это объявил; без движка: свои прогоны")
-    p.add_argument("engine", nargs="?", help="движок автора: автор/движок (runs: true)")
+                                "это объявил, или граф ComfyUI (looma/comfyui); без движка: "
+                                "свои прогоны")
+    p.add_argument("engine", nargs="?", help="движок автора: автор/движок (runs: true), или "
+                                             "looma/comfyui для графа ComfyUI без модели")
+    p.add_argument("--graph", metavar="граф.json",
+                   help="looma/comfyui: граф в API-формате или описание .comfy.yaml")
+    p.add_argument("--weights", metavar="описание.comfy.yaml",
+                   help="looma/comfyui с графом JSON: веса из описания модели; без него "
+                        "загрузчики берут файлы своих записей весов и общего списка")
     p.add_argument("--set", action="append", metavar="поле=значение",
                    help="поле рецепта (поле движка), можно несколько раз")
     p.add_argument("--recipe", metavar="автор/рецепт",
@@ -1561,11 +1648,13 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--file", action="append", metavar="имя=путь",
                    help="файл для движка, можно несколько раз: служба получит ссылку на него "
                         "под этим именем (X-Looma-Files)")
-    p.add_argument("--out", metavar="файл", help="сохранить ответ движка в файл")
+    p.add_argument("--out", metavar="файл",
+                   help="сохранить ответ движка в файл; у looma/comfyui это папка для файлов")
     p.add_argument("--no-wait", action="store_true", help="не ждать, вернуть номер прогона")
 
-    p = command("recipe", cmd_recipe, "рецепты: настройка поверх модели или поля движка "
-                                      "автора, с версиями; модель из рецепта, открытые рецепты")
+    p = command("recipe", cmd_recipe, "рецепты: настройка поверх модели, поля движка "
+                                      "автора или граф ComfyUI, с версиями; модель из рецепта, "
+                                      "открытые рецепты")
     p.add_argument("action", nargs="?", default="list",
                    choices=("list", "show", "add", "copy", "model", "publish", "unpublish", "rm"),
                    help="list: свои и открытые рецепты (по умолчанию); show: подробно, с "
@@ -1587,6 +1676,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--weights", metavar="автор/веса",
                    help="model из рецепта полей: запись весов, если движок работает с весами")
     p.add_argument("--repo", help="model из рецепта полей: репозиторий весов")
+    p.add_argument("--graph", metavar="граф.json",
+                   help="add: граф ComfyUI в API-формате (рецепт-граф)")
+    p.add_argument("--from", dest="from_", metavar="описание.comfy.yaml",
+                   help="add: граф ComfyUI с описанием модели; model из рецепта-графа: "
+                        "описание модели (выход, входы, веса), граф берётся из рецепта")
     p.add_argument("--json", action="store_true", help="ответ целиком, JSON")
 
     p = command("access", cmd_access, "доступы сервисов к вашему каталогу: кому вы разрешили "
@@ -1608,9 +1702,10 @@ def parser() -> argparse.ArgumentParser:
                         "площадки в браузере")
     p.add_argument("graph", nargs="?",
                    help="inspect, run: граф в API-формате (в ComfyUI: Workflow → Export (API)) "
-                        "или, у run, описание *.comfy.yaml; inspect: или номер прогона run_… "
-                        "(граф прогона с площадки, с --write ляжет рядом); runs, cancel: номер "
-                        "прогона run_…; weights: add или rm")
+                        "или, у run, описание *.comfy.yaml; inspect: или номер прогона cmp_…, "
+                        "или рецепт-граф автор/рецепт (граф с площадки, с --write ляжет "
+                        "рядом); runs, cancel: номер "
+                        "прогона cmp_…; weights: add или rm")
     p.add_argument("ref", nargs="?",
                    help="weights add: файл владелец/репозиторий/путь на HuggingFace; weights rm: "
                         "он же или номер из списка")
@@ -1621,8 +1716,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--write", metavar="файл.comfy.yaml",
                    help="inspect: записать черновик описания модели (не перезаписывает файл)")
     p.add_argument("--weights", metavar="описание.comfy.yaml",
-                   help="run: веса графа из описания модели (repo у каждого файла); без него "
-                        "загрузчики берут файлы из весов редактора (`looma comfy weights`)")
+                   help="run: веса графа из описания модели (запись весов или repo у каждого "
+                        "файла); без него загрузчики берут файлы своих записей весов и общего "
+                        "списка (`looma comfy weights`)")
     p.add_argument("--file", action="append", metavar="имя=путь",
                    help="run: входной файл, который граф грузит по имени (LoadImage); файлы с "
                         "такими именами рядом с графом едут сами")
@@ -1690,7 +1786,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--out", help="сохранить ответ в файл")
 
     p = command("job", cmd_job, "задание: состояние, ожидание, результат, отмена")
-    p.add_argument("id", help="номер задания (run_…)")
+    p.add_argument("id", help="номер задания (run_… или прогона cmp_…)")
     p.add_argument("--wait", action="store_true", help="дождаться конца")
     p.add_argument("--out", help="сохранить ответ службы в файл (ждёт конца)")
     p.add_argument("--cancel", action="store_true", help="снять задание")

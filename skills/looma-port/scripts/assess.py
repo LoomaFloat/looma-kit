@@ -898,11 +898,13 @@ def shape_of(project: Project, info: dict, findings: List[Finding]) -> dict:
     comfy = "comfyui" in ids and not (ids & (GPU_FINDINGS - {"comfyui"}))
     if web and gpu and comfy:
         code, text = "both", ("Веб-сервис и граф ComfyUI: веб становится сервисом (looma.yaml), "
-                              "граф своей моделью на движке comfyui, если его узлы из ядра "
-                              "(looma comfy inspect); иначе модель каталога или движок")
+                              "граф своей моделью на движке comfyui, если его узлы из ядра и "
+                              "наборов площадки (looma comfy inspect); иначе набор узлов на "
+                              "ревью, модель каталога и только потом свой движок")
     elif gpu and comfy:
         code, text = "engine", ("Граф ComfyUI: своя модель на движке comfyui, если его узлы из "
-                                "ядра (looma comfy inspect); иначе модель каталога или движок")
+                                "ядра и наборов площадки (looma comfy inspect); иначе набор "
+                                "узлов на ревью, модель каталога и только потом свой движок")
     elif web and gpu:
         code, text = "both", ("Веб-сервис и вычисления на видеокарте в одном проекте: веб "
                               "становится сервисом (looma.yaml), вычисление — моделью каталога "

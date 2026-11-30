@@ -258,7 +258,7 @@ TOOLS = [
          "out": {"type": "string", "description": "файл для изображения или двоичного ответа"}},
          "required": ["model"]}},
     {"name": "looma_job",
-     "description": "Задание (run_…): состояние, ход в процентах, ответ службы. wait=true — "
+     "description": "Задание (run_… или прогон cmp_…): состояние, ход в процентах, ответ службы. wait=true — "
                     "дождаться (до timeout_s), out — сохранить тело ответа в файл, cancel — "
                     "снять.",
      "inputSchema": {"type": "object", "properties": {
@@ -299,7 +299,10 @@ TOOLS = [
          "comfy": {"type": "string", "description": "новая ревизия графа ComfyUI: путь к "
                                                     "описанию *.comfy.yaml (graph, output, "
                                                     "inputs, weights); черновик даёт "
-                                                    "looma_comfy_inspect"}},
+                                                    "looma_comfy_inspect. У опубликованной "
+                                                    "модели правка идёт на проверку площадки, "
+                                                    "до одобрения модель работает на прежнем "
+                                                    "(в ответе change)"}},
          "required": ["name"]}},
     {"name": "looma_comfy_sets",
      "description": "Наборы узлов ComfyUI, которые модель может назвать в extensions: одобренные "
@@ -312,25 +315,28 @@ TOOLS = [
                     "узлов площадки (их ставит в extensions черновика), каких нет нигде; "
                     "узел-выход, файлы весов из загрузчиков, поля, похожие на входы модели, род "
                     "модели и что поправить. С write — записать черновик описания *.comfy.yaml "
-                    "(файлы из весов редактора уже с repo, остальным repo дописывает автор). "
-                    "Граф удачного прогона берётся по номеру run_…: так прогон становится моделью.",
+                    "(файлы своих записей весов и общего списка названы записью, entry; "
+                    "остальным repo дописывает автор, и они станут его записями весов). "
+                    "Граф удачного прогона берётся по номеру cmp_…: так прогон становится моделью.",
      "inputSchema": {"type": "object", "properties": {
          "graph": {"type": "string", "description": "путь к графу в API-формате "
-                                                    "(Workflow → Export (API)) или номер прогона run_… (граф прогона с "
-                                                    "площадки; с write он ляжет рядом с черновиком)"},
+                                                    "(Workflow → Export (API)), номер прогона cmp_… или "
+                                                    "рецепт-граф автор/рецепт (граф с площадки; с write он "
+                                                    "ляжет рядом с черновиком)"},
          "write": {"type": "string", "description": "куда записать черновик описания; файл "
                                                     "не перезаписывается"}},
          "required": ["graph"]}},
     {"name": "looma_comfy_run",
-     "description": "Прогнать граф ComfyUI на площадке, не заводя модель, и забрать файлы: так "
-                    "проверяют, что граф работает на площадке, до looma_model_add, и отлаживают "
-                    "его без своей видеокарты. Граф — API-формат или описание *.comfy.yaml "
-                    "(тогда веса из него); веса — открытые файлы HuggingFace с repo, а без "
-                    "них загрузчики берут файлы из весов редактора (looma_comfy_weights). Узлы — "
-                    "ядро и открытые наборы (looma_comfy_sets), наборы называть не нужно. "
-                    "Входные файлы, которые граф грузит по имени (LoadImage), лежащие рядом с "
-                    "графом, едут сами. Пока бесплатно; у автора один прогон идёт и до пяти "
-                    "ждут, прогон дольше 10 минут снимается.",
+     "description": "Прогнать граф ComfyUI на площадке, не заводя модель, и забрать файлы: то "
+                    "же, что looma_run с engine looma/comfyui и graph. Так проверяют, что граф "
+                    "работает на площадке, до looma_model_add, и отлаживают его без своей "
+                    "видеокарты. Граф — API-формат или описание *.comfy.yaml (тогда веса из "
+                    "него); без весов загрузчики берут файлы своих записей весов и общего "
+                    "списка (looma_comfy_weights). Узлы: ядро и открытые наборы "
+                    "(looma_comfy_sets), наборы называть не нужно. Входные файлы, которые граф "
+                    "грузит по имени (LoadImage), лежащие рядом с графом, едут сами. Прогон "
+                    "ключом автора бесплатный; у автора один прогон идёт и до пяти ждут, счёт "
+                    "графа до 10 минут (и до 30 минут закачки весов).",
      "inputSchema": {"type": "object", "properties": {
          "graph": {"type": "string", "description": "путь к графу в API-формате или к описанию "
                                                     "*.comfy.yaml"},
@@ -340,11 +346,25 @@ TOOLS = [
          "out": {"type": "string", "description": "куда сохранить файлы прогона"},
          "wait": {"type": "boolean", "description": "ждать конца (по умолчанию да)"}},
          "required": ["graph"]}},
-    {"name": "looma_comfy_runs",
-     "description": "Свои прогоны графов ComfyUI (looma_comfy_run): состояние, файлы по узлам, "
-                    "ошибка. С id — один прогон; с cancel — снять его.",
+    {"name": "looma_comfy_editor",
+     "description": "Открыть редактор ComfyUI площадки в браузере человека: настоящий интерфейс "
+                    "ComfyUI без своей видеокарты, инструмент Looma на витрине. Вход — учётной "
+                    "записью витрины; в первый раз редактор попросит разрешить ему доступ к "
+                    "каталогу человека (черновики рецептов, весов и моделей и их публикация). "
+                    "«Запустить» — бесплатный прогон looma/comfyui, «Сохранить» — рецепт-граф, "
+                    "меню Looma Float: «Сделать моделью», «Опубликовать граф». Предлагай "
+                    "человеку, который собирает граф мышью и у которого нет видеокарты; если граф "
+                    "уже файлом у тебя, прогоняй его looma_run. Сам ты в браузер не ходишь: "
+                    "сохранённые графы видны в looma_recipe, прогоны — в looma_comfy_runs.",
      "inputSchema": {"type": "object", "properties": {
-         "id": {"type": "string", "description": "номер прогона run_…"},
+         "open": {"type": "boolean", "description": "открыть в браузере (по умолчанию да); "
+                                                    "false — только адрес"}}}},
+    {"name": "looma_comfy_runs",
+     "description": "Свои прогоны графов ComfyUI (looma_run с engine looma/comfyui): "
+                    "состояние, ход по узлам, файлы по узлам, ошибка. С id — один прогон; с "
+                    "cancel — снять его.",
+     "inputSchema": {"type": "object", "properties": {
+         "id": {"type": "string", "description": "номер прогона cmp_…"},
          "cancel": {"type": "boolean", "description": "снять прогон id"}}}},
     {"name": "looma_weights",
      "description": "Записи весов каталога: репозиторий HuggingFace целиком или отдельные файлы "
@@ -371,27 +391,40 @@ TOOLS = [
                                                      "ComfyUI"},
          "open": {"type": "boolean", "description": "add: сразу открыть другим авторам"}}}},
     {"name": "looma_run",
-     "description": "Разовое вычисление: рецепт прямо в запросе на движке автора, который это "
-                    "объявил (runs: true), на общих исполнителях движка. recipe — поля движка "
-                    "(проверяются той же схемой, что у модели) или recipe_ref — запись рецепта "
-                    "полей; inputs — входы прогона. Ждёт ответ (до 10 минут счёта), wait=false "
-                    "даёт номер cmp_…; без engine — свои прогоны. Время карты и доля автора "
-                    "движка записываются вызывающему. Предлагай, чтобы проверить рецепт до "
-                    "модели или посчитать разово; для постоянных вызовов из сервиса заводи "
-                    "модель (looma_model_add с тем же рецептом).",
+     "description": "Разовое вычисление: рецепт прямо в запросе на движке, без модели. Движки: "
+                    "автора с runs: true (recipe — поля движка, проверяются той же схемой, что "
+                    "у модели, или recipe_ref — запись рецепта полей; inputs — входы) и "
+                    "looma/comfyui площадки (graph — путь к графу в API-формате или к "
+                    "описанию *.comfy.yaml, weights — описание с весами, или recipe_ref — "
+                    "рецепт-граф; входные файлы рядом с графом едут сами, файлы результата "
+                    "ложатся в out). Ждёт ответ, wait=false даёт номер cmp_…; без engine — "
+                    "свои прогоны. На движке автора время карты и доля автора движка "
+                    "записываются вызывающему; прогон ComfyUI ключом автора бесплатный. "
+                    "Предлагай, чтобы проверить рецепт или граф до модели или посчитать "
+                    "разово; для постоянных вызовов из сервиса заводи модель (looma_model_add) "
+                    "или объяви движок в разделе compute looma.yaml.",
      "inputSchema": {"type": "object", "properties": {
-         "engine": {"type": "string", "description": "движок автора: автор/движок"},
-         "recipe": {"type": "object", "description": "поля движка"},
-         "recipe_ref": {"type": "string", "description": "запись рецепта полей вместо recipe"},
-         "inputs": {"type": "object", "description": "входы прогона"},
+         "engine": {"type": "string", "description": "движок: автор/движок или looma/comfyui"},
+         "recipe": {"type": "object", "description": "поля движка автора"},
+         "recipe_ref": {"type": "string", "description": "запись рецепта полей или рецепт-граф "
+                                                         "вместо recipe и graph"},
+         "graph": {"type": "string", "description": "looma/comfyui: путь к графу в API-формате "
+                                                    "или к описанию *.comfy.yaml"},
+         "weights": {"type": "string", "description": "looma/comfyui с графом JSON: путь к "
+                                                      "описанию *.comfy.yaml с весами"},
+         "inputs": {"type": "object", "description": "входы прогона движка автора"},
          "files": {"type": "object", "description": "файлы для движка: имя → путь к файлу; "
-                                                    "служба получит ссылки на них"},
+                                                    "служба получит ссылки на них (у ComfyUI "
+                                                    "имя — как граф называет файл)"},
+         "out": {"type": "string", "description": "looma/comfyui: папка для файлов результата"},
          "wait": {"type": "boolean", "description": "ждать ответ (по умолчанию да)"}}}},
     {"name": "looma_recipe",
      "description": "Рецепты: данные для движка с версиями. Вид preset: настройка поверх "
                     "модели (base и preset: system, template, inputs, params); вид fields: "
-                    "поля движка автора (engine и fields). Настройка поверх модели заводит "
-                    "рецепт сама, каждая правка даёт версию. list: свои и открытые рецепты "
+                    "поля движка автора (engine и fields); вид graph: граф ComfyUI (graph: "
+                    "путь к графу в API-формате или к описанию *.comfy.yaml; «Сохранить» в "
+                    "редакторе ComfyUI тоже пишет такой рецепт). Настройка поверх модели и "
+                    "модель на ComfyUI заводят рецепт сами, каждая правка даёт версию. list: свои и открытые рецепты "
                     "других авторов; show: с версиями и содержимым; add: завести или новая "
                     "версия своего; copy: копия открытого рецепта у себя (пометка «основано "
                     "на»); model: своя модель из своего рецепта (в name имя модели); publish: "
@@ -412,7 +445,12 @@ TOOLS = [
          "fields": {"type": "object", "description": "add: поля движка"},
          "summary": {"type": "string", "description": "add, model: одна строка"},
          "weights": {"type": "string", "description": "model из рецепта полей: запись весов"},
-         "repo": {"type": "string", "description": "model из рецепта полей: репозиторий"}}}},
+         "repo": {"type": "string", "description": "model из рецепта полей: репозиторий"},
+         "graph": {"type": "string", "description": "add графа ComfyUI: путь к графу в "
+                                                    "API-формате или к описанию *.comfy.yaml"},
+         "description": {"type": "string", "description": "model из рецепта-графа: путь к "
+                                                          "описанию *.comfy.yaml (выход, входы, "
+                                                          "веса); граф берётся из рецепта"}}}},
     {"name": "looma_access",
      "description": "Доступы сервисов к каталогу человека: каким сервисам он разрешил "
                     "заводить черновики весов, рецептов и моделей от его имени (и, с правом "
@@ -425,18 +463,21 @@ TOOLS = [
                     "description": "list (по умолчанию) или revoke"},
          "id": {"type": "integer", "description": "revoke: номер доступа из списка"}}}},
     {"name": "looma_comfy_weights",
-     "description": "Веса редактора ComfyUI: свои файлы автора с HuggingFace и общий список "
-                    "площадки (веса открытых моделей ComfyUI). Из них редактор заполняет "
-                    "списки загрузчиков, а looma_comfy_run без весов берёт файлы, которые "
-                    "грузит граф. В графе файл называют владелец/репозиторий/файл или только "
-                    "именем файла, если оно одно в списках. add проверяет файл по правилам "
-                    "весов модели (открытый репозиторий, safetensors или формат открытого "
-                    "набора, папка ComfyUI) и закрепляет коммитом; своих до 100.",
+     "description": "Файлы графов ComfyUI: файлы своих записей весов с папкой ComfyUI и "
+                    "общий список (записи площадки looma/…, открытые записи авторов, веса "
+                    "опубликованных моделей). Обёртка над записями весов: основное — "
+                    "looma_weights (add с folder). Из списков редактор заполняет загрузчики, "
+                    "looma_comfy_run без весов берёт файлы, которые грузит граф, а черновик "
+                    "looma_comfy_inspect называет их записью (entry). В графе файл называют "
+                    "именем файла или владелец/репозиторий/файл, если имя не одно. add "
+                    "заводит свою запись весов с этим файлом (закрепление по HuggingFace); "
+                    "remove убирает запись, модели на ней работают.",
      "inputSchema": {"type": "object", "properties": {
          "action": {"type": "string", "enum": ["list", "add", "remove"],
                     "description": "list (по умолчанию), add или remove"},
-         "ref": {"type": "string", "description": "add, remove: владелец/репозиторий/путь на "
-                                                  "HuggingFace; remove — или номер из списка"},
+         "ref": {"type": "string", "description": "add: владелец/репозиторий/путь на "
+                                                  "HuggingFace; remove: запись автор/веса, "
+                                                  "владелец/репозиторий/путь или имя файла"},
          "folder": {"type": "string", "description": "add: папка ComfyUI (checkpoints, "
                                                      "diffusion_models, loras, vae, "
                                                      "text_encoders…) или набора узлов"},
@@ -857,39 +898,41 @@ class Server:
 
     def looma_comfy_run(self, graph: str, weights: str = "", files: Optional[dict] = None,
                         out: str = "", wait: bool = True):
-        source = Path(graph)
-        description = ""
-        if source.suffix.lower() in (".yaml", ".yml"):
-            found = ops.read_comfy(source)
-            parsed, description = found["graph"], found["description"]
-        else:
-            parsed = ops.read_graph(source)
-            if weights:
-                description = ops.read_comfy_text(weights)
-        attached = ops.run_files(parsed, source.resolve().parent, files or {})
-        made = self.looma.comfy.run(parsed, description=description, files=attached)
-        if not wait:
-            return {**made, "files_sent": sorted(attached)}
-        done = self.looma.comfy.wait_run(made["id"])
-        if done.get("status") == "completed":
-            saved = ops.save_run(self.looma, done, Path(out or f"comfy-{done['id'][-8:]}"))
-            done = {**done, "saved": [str(path) for path in saved]}
-        return {**done, "files_sent": sorted(attached)}
+        return self.looma_run(engine=ops.COMFY_ENGINE, graph=graph, weights=weights,
+                              files=files, out=out, wait=wait)
+
+    def looma_comfy_editor(self, open: bool = True):  # noqa: A002 — имя поля
+        made = self.looma.comfy.editor()
+        opened = False
+        if open:
+            import webbrowser
+
+            try:
+                opened = webbrowser.open(made["url"])
+            except Exception:                        # noqa: BLE001 — браузера может не быть
+                opened = False
+        return {"url": made["url"], "opened": opened,
+                "how": "вход учётной записью витрины Looma Float; в первый раз редактор "
+                       "попросит согласие на доступ к каталогу (отозвать: витрина, «Доступы "
+                       "сервисов»)"}
 
     def looma_comfy_runs(self, id: str = "", cancel: bool = False):  # noqa: A002 — имя поля
         if cancel:
             if not id:
                 raise ops.OpError("чей прогон снять? id")
-            return self.looma.comfy.cancel_run(id)
+            return self.looma.job(id).cancel().doc
         if id:
-            return self.looma.comfy.run_status(id)
-        return {"runs": self.looma.comfy.runs()}
+            return self.looma.job(id).doc
+        return {"runs": [doc for doc in self.looma.computes(limit=50)
+                         if ops.is_comfy((doc.get("detail") or {}).get("engine"))]}
 
     def looma_run(self, engine: str = "", recipe: Optional[dict] = None, recipe_ref: str = "",
                   inputs: Optional[dict] = None, files: Optional[dict] = None,
-                  wait: bool = True):
+                  wait: bool = True, graph: str = "", weights: str = "", out: str = ""):
         if not engine:
             return {"runs": self.looma.computes()}
+        if ops.is_comfy(engine):
+            return self._comfy_compute(graph, weights, recipe_ref, files or {}, out, wait)
         attached = ops.upload_files(self.looma, [f"{k}={v}" for k, v in (files or {}).items()])
         job = self.looma.compute(engine, recipe=recipe,
                                  recipe_ref=ops.recipe_ref(self.looma, recipe_ref)
@@ -910,17 +953,59 @@ class Server:
                 out["content"] = data[:4000].decode("utf-8", "replace")
         return out
 
+    def _comfy_compute(self, graph: str, weights: str, recipe_ref: str, files: dict, out: str,
+                       wait: bool):
+        """Граф ComfyUI общим механизмом: входные файлы — через /v1/files,
+        файлы результата — в папку."""
+        if bool(graph) == bool(recipe_ref):
+            raise ops.OpError("что прогнать? graph — путь к графу или описанию, либо "
+                              "recipe_ref — рецепт-граф")
+        recipe, ref = None, ""
+        if graph:
+            recipe, source = ops.comfy_run_recipe(graph, weights)
+            recipe["graph"], paths = ops.comfy_inputs(recipe["graph"],
+                                                      source.resolve().parent, files)
+        else:
+            ref = ops.recipe_ref(self.looma, recipe_ref)
+            paths = {name: Path(path) for name, path in files.items()}
+        attached = {name: self.looma.upload(path)["id"] for name, path in paths.items()}
+        job = self.looma.compute(ops.COMFY_ENGINE, recipe=recipe, recipe_ref=ref,
+                                 files=attached, wait=False)
+        if not wait:
+            return {**job.doc, "files_sent": sorted(attached)}
+        try:
+            job.wait(poll_s=2.0, timeout_s=3000.0)
+        except LoomaError:
+            pass
+        done = {**job.doc, "files_sent": sorted(attached)}
+        if job.status == "succeeded":
+            saved = job.save_outputs(Path(out or f"comfy-{job.id[-8:]}"))
+            done["saved"] = [str(path) for path in saved]
+            try:
+                done["ui"] = json.loads(job.content()).get("ui") or {}
+            except (LoomaError, ValueError, AttributeError):
+                pass
+        return done
+
     def looma_recipe(self, action: str = "list", ref: str = "", name: str = "", base: str = "",
                      preset: Optional[dict] = None, engine: str = "",
                      fields: Optional[dict] = None, summary: str = "", weights: str = "",
-                     repo: str = ""):
+                     repo: str = "", graph: str = "", description: str = ""):
         if action in ("", "list"):
             return self.looma.recipes.view()
         if action == "add":
             if not (name or ref):
                 raise ops.OpError("add: нужен name")
+            found, described = None, ""
+            if graph:
+                if graph.endswith((".yaml", ".yml")):
+                    read = ops.read_comfy(graph)
+                    found, described = read["graph"], read["description"]
+                else:
+                    found = ops.read_graph(graph)
             return self.looma.recipes.add(name or ref, base=base, preset=preset, engine=engine,
-                                          fields=fields, summary=summary)
+                                          fields=fields, summary=summary, graph=found,
+                                          description=described)
         if not ref:
             raise ops.OpError(f"{action}: нужен ref")
         full = ops.recipe_ref(self.looma, ref)
@@ -933,7 +1018,9 @@ class Server:
                 raise ops.OpError("model: нужен name, имя модели")
             more = {**({"summary": summary} if summary else {}),
                     **({"weights": ops.weight_ref(self.looma, weights)} if weights else {}),
-                    **({"repo": repo} if repo else {})}
+                    **({"repo": repo} if repo else {}),
+                    **({"description": ops.read_comfy_text(description), "engine": "comfyui"}
+                       if description else {})}
             return self._model(ops.add_entry(self.looma, {"name": name, "recipe": full, **more}))
         if action == "publish":
             return self.looma.recipes.publish(full)
@@ -983,7 +1070,7 @@ class Server:
             return self.looma.comfy.add_weight(ref, folder, revision=revision)
         if action == "remove":
             if not ref:
-                raise ops.OpError("remove: нужен ref или номер из списка")
+                raise ops.OpError("remove: нужен ref, запись автор/веса или имя файла")
             return self.looma.comfy.remove_weight(ref)
         raise ops.OpError(f"action {action!r}: бывает list, add, remove")
 

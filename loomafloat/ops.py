@@ -280,6 +280,8 @@ def entry_form(entry: dict) -> str:
 
 def entry_publication(entry: dict) -> str:
     if entry.get("visibility") == "public":
+        if (entry.get("pending") or {}).get("status") == "pending":
+            return "опубликована, правка на проверке"
         return "опубликована"
     return {"pending": "на проверке", "rejected": "отклонена"}.get(entry.get("review") or "",
                                                                     "видите только вы")
@@ -321,6 +323,12 @@ def entry_row(entry: dict) -> dict:
     for name in ("note", "review_note"):
         if entry.get(name):
             row[name] = entry[name]
+    pending = entry.get("pending") or {}
+    if pending.get("status"):
+        # Правка опубликованной модели ComfyUI: на проверке площадки (модель
+        # пока на прежнем рецепте) или отклонена с причиной.
+        row["change"] = {k: v for k, v in pending.items()
+                         if k in ("status", "changes", "recipe_ref", "reason")}
     return row
 
 
@@ -444,8 +452,8 @@ def entry_payload(*, name: str, repo: str = "", engine: str = "", recipe: Option
 # --------------------------------------------------------------- ComfyUI
 COMFY_GRAPH_LINE = re.compile(r"^graph:[ \t]*(?P<path>[^#\n]*?)[ \t]*(?:#.*)?$", re.M)
 MAX_GRAPH_BYTES = 1024 * 1024
-COMFY_KINDS = {"image": "изображения: общий запрос /v1/images, витрина и чат",
-               "video": "видео: общий запрос /v1/videos",
+COMFY_KINDS = {"image": "изображения: общий запрос /v1/images, сервисы зовут через gpu:",
+               "video": "видео: общий запрос /v1/videos, сервисы зовут через gpu:",
                "api": "своё API: /v1/run/<модель> и задания"}
 
 
@@ -463,10 +471,10 @@ def read_graph(path) -> dict:
     except (UnicodeDecodeError, ValueError):
         raise EntryError(f"граф {path.name} не JSON") from None
     if isinstance(graph, dict) and "nodes" in graph and "links" in graph:
-        raise EntryError(f"{path.name} — граф в формате редактора; нужен API-формат: в ComfyUI "
-                         "меню Workflow → Export (API)")
+        raise EntryError(f"{path.name} сохранён в формате редактора, а нужен API-формат: в "
+                         "ComfyUI меню Workflow → Export (API)")
     if not isinstance(graph, dict) or not graph:
-        raise EntryError(f"{path.name}: граф в API-формате — JSON-объект узлов")
+        raise EntryError(f"{path.name}: граф в API-формате пишется JSON-объектом узлов")
     return graph
 
 
@@ -510,9 +518,10 @@ def comfy_yaml(report: dict, graph_file: str) -> str:
     """Черновик описания модели из разбора графа (`looma comfy inspect --write`)."""
     draft = report.get("draft") or {}
     lines = ["# Описание модели на ComfyUI для Looma Float (looma comfy inspect).",
-             "# Проверьте выход и входы; у весов с пустым repo назовите его: открытый",
-             "# репозиторий HuggingFace, файл в safetensors (файлы из весов редактора уже",
-             "# заполнены). Добавить: looma model add <имя> --from <этот файл>",
+             "# Проверьте выход и входы. Файлы из ваших записей весов и общего списка уже",
+             "# названы записью (entry). У весов с пустым repo назовите открытый репозиторий",
+             "# HuggingFace и файл в safetensors: такой файл станет вашей записью весов.",
+             "# Добавить: looma model add <имя> --from <этот файл>",
              f"graph: {_flow(graph_file)}"]
     if draft.get("extensions"):
         lines.append("# наборы узлов площадки, которыми граф пользуется")
@@ -520,7 +529,7 @@ def comfy_yaml(report: dict, graph_file: str) -> str:
     if draft.get("output"):
         lines.append(f"output: {_flow(draft['output'])}")
     else:
-        lines.append("# output: {node: \"…\"}  — узел сохранения результата")
+        lines.append("# output: {node: \"…\"}  # узел сохранения результата")
     inputs = draft.get("inputs") or {}
     lines.append("inputs:" if inputs else "inputs: {}")
     for name, about in inputs.items():
@@ -560,7 +569,8 @@ def inspect_lines(report: dict) -> list:
         media = {"image": "изображение", "video": "видео"}.get(out.get("media"), "не результат")
         lines.append(f"выход: узел {out['node']} ({out['class_type']}, {media})")
     for item in report.get("weights") or []:
-        found = f", из весов редактора: {item['repo']}/{item['file']}" if item.get("repo") else ""
+        found = (f", из записи {item['entry']}" if item.get("entry") else
+                 f", {item['repo']}/{item['file']}" if item.get("repo") else "")
         lines.append(f"вес: {item['folder']}/{item['name']} (узел {item['node']} "
                      f"{item['class_type']}, поле {item['field']}{found})")
     for name, about in (report.get("inputs") or {}).items():
@@ -579,7 +589,104 @@ RUN_INPUTS = {"LoadImage": ("image",), "LoadImageMask": ("image",), "LoadVideo":
               "LoadAudio": ("audio",)}
 MAX_RUN_FILE_BYTES = 32 * 1024 * 1024
 RUN_STATES = {"queued": "в очереди", "in_progress": "идёт", "completed": "готово",
-              "failed": "не вышло", "cancelled": "снято"}
+              "failed": "ошибка", "cancelled": "снято"}
+#: Движок площадки для прогонов графа ComfyUI (общий механизм `looma run`).
+COMFY_ENGINE = "looma/comfyui"
+#: Имя приложенного файла у площадки: латиница, цифры, точка, дефис, подчёркивание.
+RUN_FILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def is_comfy(engine) -> bool:
+    """Движок — ComfyUI площадки (`looma/comfyui` или `comfyui`)."""
+    return str(engine or "").strip().lower() in ("comfyui", COMFY_ENGINE)
+
+
+def compute_state(doc: dict) -> str:
+    """Где прогон сейчас, одной строкой: очередь, закачка весов, узел и шаг."""
+    status = doc.get("status") or ""
+    state = doc.get("state") or {}
+    if status == "queued" or (status == "running" and state.get("status") == "queued"):
+        return "в очереди"
+    if status == "running":
+        if state.get("phase"):
+            return str(state["phase"])
+        at = state.get("at") or {}
+        if at.get("node"):
+            return f"узел {at['node']}" + (f", шаг {at.get('value')} из {at['max']}"
+                                           if at.get("max") else "")
+        return "идёт" + (f", {doc['progress']}%" if doc.get("progress") is not None else "")
+    if status == "succeeded":
+        took = (doc.get("finished_at") or 0) - (doc.get("started_at") or 0)
+        files = len((doc.get("result") or {}).get("outputs") or [])
+        return f"готово{f' за {took} с' if doc.get('started_at') else ''}: файлов {files}"
+    if status == "failed":
+        error = doc.get("error")
+        return f"ошибка: {error.get('message') if isinstance(error, dict) else error}"
+    return {"cancelled": "снято"}.get(status, status)
+
+
+def ui_lines(ui: dict) -> list:
+    """Данные узлов вывода (текст, числа) строками."""
+    return [f"  узел {node}, {key}: {json.dumps(value, ensure_ascii=False)[:300]}"
+            for node, values in (ui or {}).items() if isinstance(values, dict)
+            for key, value in values.items()]
+
+
+def comfy_run_recipe(source, weights: str = "") -> Tuple[dict, Path]:
+    """Рецепт прогона ComfyUI из файла: граф в API-формате (веса — из описания
+    `weights`, без него загрузчики берут файлы записей весов автора и общего
+    списка) или описание `*.comfy.yaml` (граф и веса из него). Ответ: рецепт и
+    путь графа (рядом с ним ищутся входные файлы)."""
+    source = Path(source)
+    if source.suffix.lower() in (".yaml", ".yml"):
+        found = read_comfy(source)
+        return {"graph": found["graph"], "description": found["description"]}, source
+    recipe: dict = {"graph": read_graph(source)}
+    if weights:
+        recipe["description"] = read_comfy_text(weights)
+    return recipe, source
+
+
+def comfy_inputs(graph: dict, base: Path,
+                 named: Optional[Dict[str, str]] = None) -> Tuple[dict, Dict[str, Path]]:
+    """Входные файлы прогона ComfyUI: названные явно (`--file имя=путь`) и те,
+    что узлы ядра грузят по имени и что лежат рядом с графом. Площадка
+    принимает имена латиницей без пробелов: где имя не годится, граф получает
+    новое. Ответ: граф и имя для площадки → путь."""
+    paths = {name: Path(path) for name, path in (named or {}).items()}
+    for node in graph.values():
+        if not isinstance(node, dict):
+            continue
+        for key in RUN_INPUTS.get(str(node.get("class_type")), ()):
+            value = (node.get("inputs") or {}).get(key)
+            if isinstance(value, str) and value not in paths and "/" not in value \
+                    and (Path(base) / value).is_file():
+                paths[value] = Path(base) / value
+    out: Dict[str, Path] = {}
+    renamed: Dict[str, str] = {}
+    for name, path in paths.items():
+        if not path.is_file():
+            raise EntryError(f"{path}: файла нет")
+        if path.stat().st_size > MAX_RUN_FILE_BYTES:
+            raise EntryError(f"файл {path.name} больше {MAX_RUN_FILE_BYTES // 2**20} МБ")
+        safe = name
+        if not RUN_FILE_NAME.match(name) or name in out:
+            stem = re.sub(r"[^A-Za-z0-9._-]", "_", Path(name).stem).lstrip("._-") or "input"
+            suffix = re.sub(r"[^A-Za-z0-9.]", "", Path(name).suffix)[:12]
+            safe, n = f"{stem[:50]}{suffix}", 1
+            while safe in out or not RUN_FILE_NAME.match(safe):
+                n += 1
+                safe = f"{stem[:40]}_{n}{suffix}"
+            renamed[name] = safe
+        out[safe] = path
+    if renamed:
+        graph = json.loads(json.dumps(graph))
+        for node in graph.values():
+            inputs = node.get("inputs") if isinstance(node, dict) else None
+            for key, value in list((inputs or {}).items()):
+                if isinstance(value, str) and value in renamed:
+                    inputs[key] = renamed[value]
+    return graph, out
 
 
 def run_files(graph: dict, base: Path, named: Optional[Dict[str, str]] = None) -> Dict[str, str]:
@@ -630,23 +737,25 @@ def run_state(doc: dict, graph: Optional[dict] = None) -> str:
         return f"готово{f' за {took:.0f} с' if isinstance(took, (int, float)) else ''}: " \
                f"файлов {len(doc.get('outputs') or [])}"
     if status == "failed":
-        return f"не вышло: {(doc.get('error') or {}).get('message') or 'без причины'}"
+        return f"ошибка: {(doc.get('error') or {}).get('message') or 'без причины'}"
     return RUN_STATES.get(status, status)
 
 
-RUN_ID = re.compile(r"^run_[0-9a-f]{8,64}$")
+RUN_ID = re.compile(r"^(run|cmp)_[0-9a-f]{8,64}$")
 
 
 def graph_source(looma, ref: str, write: str = "") -> Tuple[dict, Optional[Path]]:
-    """Граф для разбора: файл или номер прогона (`run_…`, граф берётся с
-    площадки). С `write` граф прогона ложится файлом рядом с черновиком
-    описания (`run_….json`): описание ссылается на него. Ответ: граф и путь
+    """Граф для разбора: файл, номер прогона (`cmp_…`) или рецепт-граф
+    (`автор/рецепт[@версия]`); у прогона и рецепта граф берётся с площадки. С `write` граф прогона ложится файлом рядом с черновиком
+    описания (`cmp_….json`): описание ссылается на него. Ответ: граф и путь
     к файлу графа (у прогона без `write` — None)."""
-    if RUN_ID.match(ref or "") and not Path(ref).exists():
-        graph = looma.comfy.run_graph(ref)
+    from_recipe = bool(RECIPE_REF.match(ref or "")) and not Path(ref).exists()
+    if (RUN_ID.match(ref or "") or from_recipe) and not Path(ref).exists():
+        graph = looma.recipes.graph(ref)["graph"] if from_recipe else looma.comfy.run_graph(ref)
         if not write:
             return graph, None
-        target = Path(write).resolve().parent / f"{ref}.json"
+        stem = ref.replace("/", "-").replace("@", "-v") if from_recipe else ref
+        target = Path(write).resolve().parent / f"{stem}.json"
         text = json.dumps(graph, ensure_ascii=False, indent=1) + "\n"
         if target.exists() and target.read_text(encoding="utf-8") != text:
             raise OpError(f"{target} уже есть и это другой граф: черновик не перезаписывает файл")
@@ -670,7 +779,10 @@ def weight_ref(looma, ref: str) -> str:
 
 
 WEIGHT_VISIBILITY = {"private": "видите только вы", "public": "открыта авторам"}
-RECIPE_KINDS = {"preset": "настройка поверх модели", "fields": "поля движка автора"}
+RECIPE_KINDS = {"preset": "настройка поверх модели", "fields": "поля движка автора",
+                "graph": "граф ComfyUI"}
+#: Рецепт по имени (`автор/рецепт[@версия]`), а не файл: граф берётся с площадки.
+RECIPE_REF = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}/[A-Za-z0-9][A-Za-z0-9._-]{1,62}(@\d+)?$")
 RECIPE_STATES = {"draft": "черновик", "pending": "на проверке", "approved": "проверен",
                  "rejected": "отклонён"}
 
@@ -772,7 +884,8 @@ def recipe_lines(doc: dict) -> list:
         models = ", ".join(item.get("models") or []) or "моделей нет"
         lines.append(f"  {item['ref']}  {RECIPE_KINDS.get(item.get('kind'), item.get('kind'))} "
                      f"на {item.get('on')}  версия {item.get('version')}  {recipe_where(item)}"
-                     f"{based}{made_text(item)}  {models}")
+                     f"{based}{made_text(item)}  {models}"
+                     + (f"  «{item['summary']}»" if item.get("summary") else ""))
     lines.append("открытые рецепты авторов: " + (str(len(opened)) if opened else "пока нет"))
     for item in opened:
         lines.append(f"  {item['ref']}  {RECIPE_KINDS.get(item.get('kind'), item.get('kind'))} "
@@ -833,20 +946,23 @@ def size_text(size) -> str:
 
 
 def weights_lines(doc: dict) -> list:
-    """Веса редактора строками (`looma comfy weights`)."""
+    """Веса графов ComfyUI строками (`looma comfy weights`): файлы своих записей
+    весов и общего списка."""
     mine, shared = doc.get("mine") or [], doc.get("platform") or []
-    lines = [f"свои веса: {len(mine)} из {doc.get('limit') or 100}"]
+    lines = [f"свои файлы (записи весов с папкой ComfyUI): {len(mine)}"]
     if not mine:
-        lines.append("  пока нет: `looma comfy weights add владелец/репозиторий/файл "
+        lines.append("  пока нет: `looma weights add владелец/репозиторий/файл "
                      "--folder checkpoints`")
     for item in mine:
-        lines.append(f"  {item['id']}  {item['folder']}  {item['name']}  {size_text(item.get('size'))}"
-                     f"  коммит {str(item.get('revision') or '')[:8]}")
-    lines.append("веса площадки (из открытых моделей ComfyUI): "
-                 + (str(len(shared)) if shared else "пока нет"))
+        lines.append(f"  {item.get('entry') or item.get('id')}  {item['folder']}  {item['name']}"
+                     f"  {size_text(item.get('size'))}  коммит {str(item.get('revision') or '')[:8]}")
+    lines.append("общий список (записи площадки, открытые записи авторов, веса опубликованных "
+                 "моделей): " + (str(len(shared)) if shared else "пока нет"))
     for item in shared:
+        where = [item["entry"]] if item.get("entry") else []
+        where += list(item.get("models") or [])
         lines.append(f"  {item['folder']}  {item['name']}  {size_text(item.get('size'))}"
-                     f"  ({', '.join(item.get('models') or [])})")
+                     + (f"  ({', '.join(where)})" if where else ""))
     if mine or shared:
         lines.append("в графе файл называют так, как в списке: именем файла, а при одинаковых "
                      "именах владелец/репозиторий/файл; прогон без --weights берёт их отсюда")
@@ -1050,8 +1166,21 @@ def job_lines(doc: dict) -> list:
     out = [line]
     detail = doc.get("detail") or {}
     if detail.get("engine"):
-        out.append(f"  прогон на движке {detail['engine']}, версия {detail.get('engine_version')}"
+        out.append(f"  прогон на движке {detail['engine']}"
+                   + (f", версия {detail['engine_version']}" if detail.get("engine_version")
+                      else "")
                    + (f", рецепт {detail['recipe_ref']}" if detail.get("recipe_ref") else ""))
+    if detail.get("graph"):
+        out.append(f"  граф: {detail['graph']}")
+    if detail.get("extensions"):
+        out.append(f"  наборы узлов: {', '.join(detail['extensions'])}")
+    state = doc.get("state") or {}
+    if state.get("phase"):
+        out.append(f"  сейчас: {state['phase']}")
+    elif (state.get("at") or {}).get("node"):
+        at = state["at"]
+        out.append(f"  сейчас: узел {at['node']}"
+                   + (f", шаг {at.get('value')} из {at['max']}" if at.get("max") else ""))
     if detail.get("model"):
         out.append(f"  {detail.get('model')} {detail.get('method') or ''} "
                    f"{detail.get('path') or ''}".rstrip())
@@ -1062,6 +1191,11 @@ def job_lines(doc: dict) -> list:
     if result:
         out.append(f"  ответ службы: {result.get('status')}, {result.get('bytes', 0)} байт, "
                    f"{result.get('content_type') or 'без типа'}")
+    for item in result.get("outputs") or []:
+        where = f"узел {item['node']}, " if item.get("node") else ""
+        kind = " (просмотр)" if item.get("type") == "temp" else ""
+        out.append(f"  файл {item['index']}: {where}{item.get('filename')}{kind}, "
+                   f"{int(item.get('bytes') or 0) // 1024} КБ")
     return out
 
 
