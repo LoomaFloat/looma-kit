@@ -1,7 +1,7 @@
 """Конвейер ролика: идея → сценарий → кадры → ролик. На каждом шаге своя модель.
 
-    сценарий   Qwen3.8-Flash-Next-NVFP4  идея по-русски → план кадра и промпты по-английски
-    кадры      Qwen-Image-2.1            первый кадр (варианты) и, по желанию, последний
+    сценарий   nvidia/Qwen3.8-Flash-Next-NVFP4  идея по-русски → план кадра и промпты по-английски
+    кадры      Qwen/Qwen-Image-2.1            первый кадр (варианты) и, по желанию, последний
     ролик      MiniMax-H3                ролик со звуком, который начинается выбранным кадром
 
 Проект хранится JSON-файлом: `<клиент>/<проект>/project.json`, рядом кадры
@@ -31,9 +31,9 @@ from loomafloat.http import send_json
 from store import Store
 
 #: Те же имена, что в разделе gpu в looma.yaml. Если модели нет в манифесте, платформа ответит 403.
-SCRIPT_MODEL = "Qwen3.8-Flash-Next-NVFP4"
-FRAME_MODEL = "Qwen-Image-2.1"
-VIDEO_MODEL = "MiniMax-H3"
+SCRIPT_MODEL = "nvidia/Qwen3.8-Flash-Next-NVFP4"
+FRAME_MODEL = "Qwen/Qwen-Image-2.1"
+VIDEO_MODEL = "MiniMaxAI/MiniMax-H3"
 
 #: Формат кадра → размер. Стороны кратны 32, площадь не больше 1344×768 (предел MiniMax-H3);
 #: кадры рисуются в том же размере, что и ролик.

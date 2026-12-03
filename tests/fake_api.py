@@ -142,9 +142,14 @@ def make_handler(state: State):
                 if not state.handle:
                     return self._error(409, "сначала задайте имя автора: записи зовутся "
                                             "`автор/запись`")
-                light = doc.get("preset") is not None
-                if light and (doc.get("min_replicas") or doc.get("repo")):
-                    return self._error(400, "у настройки нет своих реплик")
+                if doc.get("preset") is not None:
+                    return self._error(409, "настройка поверх модели теперь рецепт: его заводят "
+                                            "командой looma recipe add <имя> --base … --preset …")
+                picked = (state.__dict__.get("recipes") or {}).get(str(doc.get("recipe") or ""))
+                if picked and picked.get("kind") == "preset":
+                    return self._error(409, f"{picked['ref']} — рецепт-настройка: моделью его "
+                                            f"делать не нужно, его зовут по имени {picked['ref']}")
+                light = False
                 recipe = {} if light else {k: v for k, v in doc.items() if k not in (
                     "name", "summary", "base", "preset", "min_replicas", "max_replicas",
                     "contours")}
@@ -369,6 +374,64 @@ def make_handler(state: State):
                                                         "accrued": 12000, "cost": 300,
                                                         "net": 11700}],
                                             "engines": [], "nodes": []}, "payouts": False})
+            if path.startswith("/api/builds"):
+                # Сборки (шаг 5): площадки, авторов; присоединить к модели и отцепить.
+                builds = state.__dict__.setdefault("builds", {
+                    "looma/vllm": {"ref": "looma/vllm", "kind": "engine", "platform": True,
+                                   "author": "looma", "summary": "vLLM", "cards": "4090, A30",
+                                   "surcharge": {}, "extensions": [],
+                                   "models": ["Qwen/Qwen3-8B"]},
+                    "bob/v100": {"ref": "bob/v100", "kind": "engine", "platform": False,
+                                 "author": "bob", "summary": "FreeToken на V100",
+                                 "cards": "V100", "surcharge": {"price_out": 50},
+                                 "extensions": [], "models": [], "version": 3}})
+                rest = path[len("/api/builds"):].strip("/")
+                if not rest and method == "GET":
+                    return self._send(200, {"builds": list(builds.values()), "handle": "anna"})
+                if not rest and method == "POST":
+                    doc = json.loads(body)
+                    if not doc.get("extensions"):
+                        return self._error(400, "движок без расширений уже сборка")
+                    ref = f"anna/{doc['name']}"
+                    builds[ref] = {"ref": ref, "kind": "build", "platform": False,
+                                   "author": "anna", "engine": doc["engine"],
+                                   "engine_version": None,
+                                   "extensions": [e if "@" in e else f"{e}@1"
+                                                  for e in doc["extensions"]],
+                                   "summary": doc.get("summary") or "",
+                                   "cards": doc.get("cards") or "",
+                                   "surcharge": doc.get("surcharge") or {}, "models": []}
+                    return self._send(200, builds[ref])
+                if rest == "attach" and method == "POST":
+                    doc = json.loads(body)
+                    state.attached = getattr(state, "attached", []) + [doc]
+                    if doc.get("own"):
+                        return self._send(200, {"id": 41, "label": f"anna/{doc['name']}",
+                                                "build": doc["build"], "personal": True})
+                    return self._send(200, {"id": 40, "label": f"{doc['model']}#{doc['build']}",
+                                            "build": doc["build"]})
+                if rest == "detach" and method == "POST":
+                    doc = json.loads(body)
+                    state.detached = getattr(state, "detached", []) + [doc["id"]]
+                    return self._send(200, {"id": doc["id"], "removed": True})
+                if rest not in builds:
+                    return self._error(404, f"сборки {rest} нет в каталоге")
+                if method == "PATCH":
+                    builds[rest].update(json.loads(body))
+                return self._send(200, builds[rest])
+            if path == "/api/huggingface" and method == "GET":
+                hf = state.__dict__.setdefault("hf", set())
+                return self._send(200, {
+                    "enabled": getattr(state, "hf_enabled", True),
+                    "accounts": [{"name": n, "kind": "user", "confirmed_at": 1} for n in sorted(hf)],
+                    "login_url": f"{self.headers.get('Host', '')}/api/auth/huggingface/start"})
+            if path.startswith("/api/huggingface/") and method == "DELETE":
+                hf = state.__dict__.setdefault("hf", set())
+                name = path.rsplit("/", 1)[-1].lower()
+                if name not in hf:
+                    return self._error(404, f"аккаунт {name} за вами не подтверждён")
+                hf.discard(name)
+                return self._send(200, {"name": name, "removed": True})
             if path == "/api/me" and method == "PATCH":
                 if state.handle:
                     return self._error(409, "имя автора уже задано")
@@ -424,6 +487,27 @@ def make_handler(state: State):
                                 "error": "", "result": None, "polls": 0, "body": doc,
                                 "detail": {"engine": "bob/echo", "engine_version": 2,
                                            "recipe_ref": doc.get("recipe_ref")}}
+                return self._send(200, {k: v for k, v in runs[run_id].items()
+                                        if k not in ("polls", "body")})
+            if path == "/v1/jobs" and method == "POST":
+                doc = json.loads(body)
+                if doc.get("type") != "recipe":
+                    return self._error(400, "type: recipe")
+                given = doc.get("input") or {}
+                model = str(given.get("model") or "")
+                ref, _, selector = model.partition("@")
+                item = (state.__dict__.get("recipes") or {}).get(ref)
+                if item is None or not selector:
+                    return self._error(404, f"{model!r} сейчас никто не обслуживает")
+                number = item["version"] if selector in ("черновик", "draft") else int(selector)
+                runs = state.__dict__.setdefault("computes", {})
+                run_id = f"cmp_{len(runs) + 1}"
+                runs[run_id] = {"id": run_id, "object": "job", "type": "compute",
+                                "status": "queued", "progress": None, "created_at": 1,
+                                "error": "", "result": None, "polls": 0, "body": given,
+                                "detail": {"engine": item.get("on"), "engine_version": 2,
+                                           "recipe_ref": f"{ref}@{number}"}}
+                state.drafts = getattr(state, "drafts", []) + [given]
                 return self._send(200, {k: v for k, v in runs[run_id].items()
                                         if k not in ("polls", "body")})
             if path == "/v1/runs" and method == "GET":
@@ -512,6 +596,8 @@ def make_handler(state: State):
                                         "client": doc["client"], "quantity": doc["quantity"]})
             if path == "/v1/chat/completions":
                 doc = json.loads(body)
+                if doc.get("build") and doc["build"] not in ("looma/vllm", "bob/v100"):
+                    return self._error(404, f"сборки {doc['build']} нет в каталоге")
                 state.chat_clients = getattr(state, "chat_clients", []) + [
                     self.headers.get("X-Looma-Client")]
                 # Настройку автора зовут полями входа вместо сообщений.
@@ -609,7 +695,7 @@ def make_handler(state: State):
                 r["polls"] += 1
                 if r["status"] == "building" and r["polls"] >= 2:
                     if state.fail_build:
-                        r.update(status="failed", error="сборка не удалась: код 1")
+                        r.update(status="failed", error="релиз не собрался: код 1")
                     else:
                         r["status"] = "ready"
                         app["staging_release"] = r["number"]
@@ -721,12 +807,26 @@ def make_handler(state: State):
 
         def _recipes(self, method, path, body):
             """Рецепты: `/api/recipes` как у оркестратора. Открытый рецепт Боба
-            есть всегда; открыть свой — проверка площадки (pending)."""
+            есть всегда; открыть свой авторам (`open`) и опубликовать для вызовов
+            (`publish`) — проверка площадки (pending). Рецепт-настройку зовут по
+            имени: `call` с надбавкой и публикацией."""
             mine = state.__dict__.setdefault("recipes", {})
             bob = {"ref": "bob/tone", "name": "tone", "author": "bob", "kind": "preset",
-                   "on": "chat-model", "base": "chat-model", "preset": {"system": "Громко"},
+                   "on": "chat-model", "base": "chat-model", "base_kind": "text",
+                   "preset": {"system": "Громко"},
                    "summary": "Громкий тон", "visibility": "public", "status": "approved",
-                   "version": 1, "mine": False, "models": [], "used_by": 3}
+                   "version": 1, "mine": False, "models": [], "used_by": 3,
+                   "call": {"label": "bob/tone", "callable": True, "price": {},
+                            "public": True, "units": ["price_in", "price_out"]}}
+
+            def call_of(item, **more):
+                graph = item["kind"] == "graph"
+                return {"label": item["ref"], "callable": item["kind"] in ("preset", "graph"),
+                        "price": {}, "public": False,
+                        "units": ["price_call"] if graph else ["price_in", "price_out"],
+                        "kind": "image" if graph else item.get("base_kind") or "",
+                        "review": "", "review_note": "", "live_version": item["version"],
+                        "pending_version": None, **(item.get("call") or {}), **more}
             parts = [p for p in path.split("/") if p][2:]
             ref = "/".join(parts[:2])
             tail = parts[2] if len(parts) > 2 else ""
@@ -739,17 +839,31 @@ def make_handler(state: State):
                     return self._error(409, "сначала задайте имя автора")
                 full = f"{state.handle}/{doc['name']}"
                 before = mine.get(full)
-                content = doc.get("preset") if doc.get("kind") == "preset" else doc.get("fields")
+                content = (doc.get("preset") if doc.get("kind") == "preset"
+                           else doc.get("graph") if doc.get("kind") == "graph"
+                           else doc.get("fields"))
                 same = before and (before.get("preset") if before["kind"] == "preset"
                                    else before.get("fields")) == content
                 mine[full] = {**(before or {}), "ref": full, "name": doc["name"],
                               "author": state.handle, "kind": doc.get("kind"),
-                              "on": doc.get("base") or doc.get("engine"),
+                              "on": doc.get("base") or doc.get("engine") or (
+                                  "comfyui" if doc.get("kind") == "graph" else None),
+                              **({"output": {"node": "9"}} if "output:" in str(
+                                  doc.get("description") or "") else {}),
+                              "base_kind": "text" if doc.get("base") else None,
                               doc.get("kind"): content, "summary": doc.get("summary", ""),
+                              # Граф на своей сборке и своих узлах (шаг 5).
+                              **{k: doc[k] for k in ("build", "own")
+                                 if doc.get(k) and doc.get("kind") == "graph"},
                               "visibility": (before or {}).get("visibility", "private"),
                               "status": "draft", "mine": True, "models": [], "used_by": 0,
                               "version": (before["version"] if same else before["version"] + 1)
                               if before else 1}
+                item = mine[full]
+                public = (item.get("call") or {}).get("public")
+                item["call"] = call_of(item, **({"price": doc["price"]} if "price" in doc
+                                                else {}),
+                                       **({} if public else {"live_version": item["version"]}))
                 return self._send(200, mine[full])
             if ref == "bob/tone":
                 if tail == "copy":
@@ -757,15 +871,29 @@ def make_handler(state: State):
                     mine[full] = {**bob, "ref": full, "author": state.handle, "mine": True,
                                   "visibility": "private", "status": "draft",
                                   "based_on": {"ref": "bob/tone", "version": 1}}
+                    mine[full]["call"] = call_of(mine[full], public=False, label=full)
                     return self._send(200, mine[full])
                 return self._send(200, bob)
             item = mine.get(ref)
             if item is None:
                 return self._error(404, f"рецепта {ref} у вас нет")
-            if tail == "publish":
+            if tail == "open":
                 item["status"] = "pending"
-            elif tail == "unpublish":
+            elif tail == "close":
                 item.update(visibility="private", status="draft")
+            elif tail == "publish":
+                if item["kind"] == "fields":
+                    return self._error(409, f"{ref} — рецепт вида {item['kind']}: его публикуют "
+                                            "моделью из него")
+                item["call"] = call_of(item, review="pending",
+                                       pending_version=item["version"])
+            elif tail == "unpublish":
+                item["call"] = call_of(item, public=False, review="", pending_version=None)
+            elif method == "PATCH":
+                if "price" in doc:
+                    item["call"] = call_of(item, price=doc["price"])
+                if doc.get("summary"):
+                    item["summary"] = doc["summary"]
             elif method == "DELETE":
                 mine.pop(ref)
                 return self._send(200, {"ref": ref, "removed": True, "used_by": 0})
@@ -781,11 +909,38 @@ def make_handler(state: State):
             if method == "GET" and ref == "choices":
                 return self._send(200, {"weights": [w for w in records.values() if w["whole"]]})
             if method == "GET" and not ref:
-                return self._send(200, {"mine": list(records.values()), "open": [
-                    {"ref": "bob/whisper", "name": "whisper", "author": "bob", "repo": "bob/whisper-ru",
-                     "whole": True, "files": [], "bytes": 2 ** 30, "used_by": 2, "version": 1,
-                     "revision": "b" * 40, "visibility": "public", "mine": False}],
+                return self._send(200, {
+                    "mine": [w for w in records.values() if w.get("mine")], "open": [
+                        {"ref": "bob/whisper", "name": "whisper", "author": "bob",
+                         "repo": "bob/whisper-ru", "whole": True, "files": [], "bytes": 2 ** 30,
+                         "used_by": 2, "version": 1, "revision": "b" * 40,
+                         "visibility": "public", "mine": False},
+                        *[w for w in records.values() if not w.get("mine")]],
                     "adapters": [], "limit": 100, "max_gib": 100, "handle": state.handle})
+            if method == "POST" and not "/".join(
+                    str(json.loads(body).get("ref") or "").split("/")[2:]):
+                # Репозиторий целиком: одна общая запись по адресу (шаг 4).
+                doc = json.loads(body)
+                full = "/".join(str(doc.get("ref") or doc.get("repo")).split("/")[:2])
+                owner = full.split("/")[0].lower() in state.__dict__.get("hf", set())
+                revision = doc.get("revision") or "c" * 40
+                before = records.get(full)
+                again = bool(before) and before["revision"] == revision
+                version = (before["version"] if again else before["version"] + 1) \
+                    if before else 1
+                records[full] = {
+                    "ref": full, "name": full.split("/")[1], "author": full.split("/")[0],
+                    "summary": doc.get("summary", ""), "repo": full, "revision": revision,
+                    "whole": True, "address": True, "platform": not owner, "mine": owner,
+                    "bytes": 2 ** 30 * 3, "version": version,
+                    "files": [{"path": "model.safetensors", "size": 2 ** 30 * 3}],
+                    "visibility": "public", "models": [], "used_by": 0, "closed": ""}
+                model = state.__dict__.get("models_on", {}).get(full, "")
+                return self._send(200, {
+                    **records[full], "new_version": not again, "existed": before is not None,
+                    "model": model, **({"note": f"имя записи это адрес весов, {full}; имя "
+                                                f"{doc['name']} не нужно"}
+                                       if doc.get("name") else {})})
             if method == "POST":
                 if not state.handle:
                     return self._error(409, "сначала задайте имя автора: записи весов зовутся "

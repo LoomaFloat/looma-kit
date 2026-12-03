@@ -112,7 +112,7 @@ def test_comfyui_graph_is_computation_on_the_card(tmp_path):
     }))
     # Веб, который шлёт граф в ComfyUI: не просто сервис, граф считает карта.
     assert studio["ids"]["comfyui"] == "change" and studio["shape"]["code"] == "both"
-    assert "движке comfyui" in studio["shape"]["text"]
+    assert "рецептом на модели comfyui" in studio["shape"]["text"]
     where = next(f["where"] for f in studio["findings"] if f["id"] == "comfyui")
     assert where[0] == "workflow_api.json:1" and any(w.startswith("app.py:") for w in where)
     detail = next(f["detail"] for f in studio["findings"] if f["id"] == "comfyui")
@@ -233,11 +233,11 @@ def test_an_old_platform_without_the_check_is_not_an_error(api, capsys, tmp_path
     state.manifest_check = False
     root = project(tmp_path / "board", {"looma.yaml": GOOD})
     code, out, _ = run(capsys, "validate", str(root))
-    assert code == 0 and "ошибки покажет сборка" in out
+    assert code == 0 and "ошибки покажет релиз" in out
     # Старая площадка просит для проверки право manage: это тоже не ошибка.
     state.manifest_check = "forbidden"
     code, out, _ = run(capsys, "validate", str(root))
-    assert code == 0 and "ошибки покажет сборка" in out
+    assert code == 0 and "ошибки покажет релиз" in out
 
 
 def test_deploy_stops_on_a_bad_manifest_and_shows_warnings(api, capsys, tmp_path, monkeypatch):
@@ -384,9 +384,9 @@ def test_cli_parser_knows_the_new_commands():
 def test_comfyui_run_states_read_plainly():
     """Строка хода прогона: своя очередь автора отличается от занятой реплики."""
     assert ops.run_state({"status": "queued", "stage": "queue"}) \
-        == "в очереди: реплика прогонов занята или поднимается"
+        == "в очереди: реплика занята или поднимается"
     assert ops.run_state({"status": "queued", "stage": "own_run"}) \
-        == "в очереди: ждёт, пока идёт ваш прошлый прогон"
+        == "в очереди: ждёт, пока идёт ваше прошлое вычисление"
     graph = {"3": {"class_type": "KSampler", "inputs": {}}}
     assert ops.run_state({"status": "in_progress", "at": {"node": "3", "value": 5, "max": 20}},
                          graph) == "узел 3 (KSampler), шаг 5 из 20"

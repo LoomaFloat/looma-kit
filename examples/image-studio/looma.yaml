@@ -8,7 +8,7 @@ processes:
 data:
   bucket: {}          # изображения галерей (AWS_* и LOOMA_BUCKET в окружении)
 gpu:
-  draw: { model: Qwen-Image-2.1 }
+  draw: { model: Qwen/Qwen-Image-2.1 }
 # Событий нет: вызовы модели записываются на клиента каталога.
 # Инструмент для ИИ-агентов (MCP): изображение по описанию, в ответе само изображение.
 channels:

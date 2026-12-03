@@ -356,7 +356,7 @@ RULES: List[Rule] = [
                r"driver:\s*nvidia",),
          code_in=(".py", "dockerfile", "docker-compose", "compose.")),
     Rule("heavy-ml", "change", "Тяжёлые ML-пакеты (torch, tensorflow, transformers, diffusers)",
-         "В сервисе им не место: сборка идёт с 1 ГБ памяти и до 30 минут, видеокарты нет. Если "
+         "В сервисе им не место: релиз собирается с 1 ГБ памяти и до 30 минут, видеокарты нет. Если "
          "модель есть в каталоге (текст, изображения, видео, векторы, ре-ранк), вызывать её и "
          "убрать пакеты. Если нет, код с этими пакетами переезжает в свой движок, а сервис "
          "зовёт его по API.",
@@ -376,11 +376,11 @@ RULES: List[Rule] = [
              "coqui-tts", "bark", "nemo-toolkit", "vosk", "silero", "pyannote-audio",
              "pyannote")),
     Rule("comfyui", "change", "Граф ComfyUI или его сервер",
-         "Граф становится своей моделью на движке площадки `comfyui` без своего кода: "
-         "`looma comfy inspect граф.json --write имя.comfy.yaml`, затем "
-         "`looma model add имя --from имя.comfy.yaml`. Наборы узлов (custom nodes) "
+         "Граф становится рецептом на модели площадки `comfyui` без своего кода и своих "
+         "реплик, его зовут по имени: `looma comfy inspect граф.json --write имя.comfy.yaml`, "
+         "затем `looma recipe add имя --from имя.comfy.yaml`. Наборы узлов (custom nodes) "
          "подключаются расширениями движка: одобренные видны в `looma comfy sets`, свой "
-         "набор подают на ревью; если набор ревью не пройдёт, модель каталога, свои веса на "
+         "набор подают на ревью; если набор ревью не пройдёт: модель каталога, свои веса на "
          "`diffusion`, обёртка на своём узле или движок-образ. Граф в формате редактора не "
          "исполняется, нужен API-формат. Разбор: skill `looma`, «Граф ComfyUI».",
          "references/models.md",
@@ -537,8 +537,8 @@ RULES: List[Rule] = [
          py=("celery", "rq", "dramatiq", "huey", "arq", "apscheduler", "schedule"),
          node=("bull", "bullmq", "agenda", "node-cron", "cron", "node-schedule", "bree")),
     Rule("frontend-build", "risk", "Сборка фронтенда (Next.js, Nuxt, Angular и др.)",
-         "Сборка на площадке — 1 ядро, 1 ГБ памяти, до 30 минут. Крупный фронтенд может не "
-         "уложиться; тогда собирать заранее и класть готовую сборку в архив.",
+         "Релиз на площадке собирается с 1 ядром, 1 ГБ памяти, до 30 минут. Крупный фронтенд может не "
+         "уложиться; тогда собирать его заранее и класть готовым в архив.",
          "references/platform.md",
          node=("next", "nuxt", "@angular/core", "@sveltejs/kit", "gatsby", "@remix-run/node",
                "astro", "vite", "webpack", "@nestjs/core"),
@@ -898,11 +898,11 @@ def shape_of(project: Project, info: dict, findings: List[Finding]) -> dict:
     comfy = "comfyui" in ids and not (ids & (GPU_FINDINGS - {"comfyui"}))
     if web and gpu and comfy:
         code, text = "both", ("Веб-сервис и граф ComfyUI: веб становится сервисом (looma.yaml), "
-                              "граф своей моделью на движке comfyui, если его узлы из ядра и "
+                              "граф рецептом на модели comfyui, если его узлы из ядра и "
                               "наборов площадки (looma comfy inspect); иначе набор узлов на "
                               "ревью, модель каталога и только потом свой движок")
     elif gpu and comfy:
-        code, text = "engine", ("Граф ComfyUI: своя модель на движке comfyui, если его узлы из "
+        code, text = "engine", ("Граф ComfyUI: рецепт на модели comfyui, если его узлы из "
                                 "ядра и наборов площадки (looma comfy inspect); иначе набор "
                                 "узлов на ревью, модель каталога и только потом свой движок")
     elif web and gpu:
@@ -1011,7 +1011,7 @@ def markdown(report: dict) -> str:
            "## Проект", "",
            f"- Языки: {', '.join(p['languages']) or 'не определены'}",
            f"- Фреймворки: {', '.join(p['frameworks']) or 'не найдены'}",
-           f"- Сборка на площадке: `{p['kind']}`" + (f" (Dockerfile: {', '.join(p['dockerfiles'])})"
+           f"- Релиз на площадке собирается как `{p['kind']}`" + (f" (Dockerfile: {', '.join(p['dockerfiles'])})"
                                                       if p["dockerfiles"] else ""),
            f"- Файлов {p['files']}, объём {_mb(p['size_bytes'])} (без служебных папок)"]
     if p["compose_services"]:

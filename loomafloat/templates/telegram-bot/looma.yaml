@@ -6,8 +6,8 @@ processes:
   # отправки. Чтобы экономить, можно min: 0 и idle_stop: 1h.
   web: { cmd: "python bot.py", port: 8080, min: 1 }
 gpu:
-  draw: { model: Qwen-Image-2.1 }
-  video: { model: MiniMax-H3 }
+  draw: { model: Qwen/Qwen-Image-2.1 }
+  video: { model: MiniMaxAI/MiniMax-H3 }
 # Токен от @BotFather: looma secrets set TELEGRAM_BOT_TOKEN=123:ABC…
 secrets: [TELEGRAM_BOT_TOKEN]
 # Обновления бота идут через площадку: она называет отправителя (X-Looma-Client).

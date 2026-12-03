@@ -98,7 +98,7 @@ def test_assistant_streams_the_answer(tmp_path, capsys, api):
             {"role": "user", "content": "привет"}]})
         assert status == 200 and body.decode() == "эхо: привет"
         sent = state.chats[-1]
-        assert sent["stream"] is True and sent["model"] == "Qwen3.8-Flash-Next-NVFP4"
+        assert sent["stream"] is True and sent["model"] == "nvidia/Qwen3.8-Flash-Next-NVFP4"
         # Системную подсказку ставит сервер, а не браузер.
         assert sent["messages"][0] == {"role": "system", "content": "Ты — кот."}
         assert [m["role"] for m in sent["messages"]] == ["system", "user"]
@@ -171,7 +171,7 @@ def test_video_studio_keeps_each_clients_videos(tmp_path, capsys, api):
         assert status == 200
         video_id = json.loads(body)["id"]
         sent, client = state.videos[-1]
-        assert (sent["model"], sent["seconds"], client) == ("MiniMax-H3", 5, "cl_ann")
+        assert (sent["model"], sent["seconds"], client) == ("MiniMaxAI/MiniMax-H3", 5, "cl_ann")
 
         def listed(who=None):
             request = urllib.request.Request(url + "/api/videos",

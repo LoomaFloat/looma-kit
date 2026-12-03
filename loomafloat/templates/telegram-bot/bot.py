@@ -23,8 +23,8 @@ from loomafloat import Looma, LoomaError, client_of
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM = os.environ.get("TELEGRAM_API_URL", "https://api.telegram.org").rstrip("/")
-IMAGE_MODEL = os.environ.get("BOT_IMAGE_MODEL", "Qwen-Image-2.1")
-VIDEO_MODEL = os.environ.get("BOT_VIDEO_MODEL", "MiniMax-H3")
+IMAGE_MODEL = os.environ.get("BOT_IMAGE_MODEL", "Qwen/Qwen-Image-2.1")
+VIDEO_MODEL = os.environ.get("BOT_VIDEO_MODEL", "MiniMaxAI/MiniMax-H3")
 #: Где бот ставит вебхук: окружение платформы с этим именем (`LOOMA_ENVIRONMENT`).
 WEBHOOK_ENV = os.environ.get("BOT_WEBHOOK_ENV", "prod")
 #: Вебхук через платформу: адрес и секрет — от неё (канал telegram в looma.yaml).

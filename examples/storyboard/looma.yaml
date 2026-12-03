@@ -10,9 +10,9 @@ processes:
 data:
   bucket: {}            # проекты, кадры и ролики (AWS_* и LOOMA_BUCKET в окружении)
 gpu:
-  script: { model: Qwen3.8-Flash-Next-NVFP4 }    # 1. сценарий и промпты
-  frames: { model: Qwen-Image-2.1 }              # 2. первый и последний кадр
-  video:  { model: MiniMax-H3 }                  # 3. ролик со звуком
+  script: { model: nvidia/Qwen3.8-Flash-Next-NVFP4 }    # 1. сценарий и промпты
+  frames: { model: Qwen/Qwen-Image-2.1 }              # 2. первый и последний кадр
+  video:  { model: MiniMaxAI/MiniMax-H3 }                  # 3. ролик со звуком
 # Событие для учёта по клиентам каталога: готовый дубль.
 # Цену события в рублях задаёт поле price; без него событие бесплатное.
 events:

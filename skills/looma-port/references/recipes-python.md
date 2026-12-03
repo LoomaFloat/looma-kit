@@ -31,7 +31,7 @@
 - Если в сервисе есть формы, задайте `CSRF_TRUSTED_ORIGINS = [os.environ["LOOMA_APP_URL"]]`.
 - Базу подключите через `dj-database-url` из `DATABASE_URL` ([Данные](data.md#sqlite)).
 - Статику отдавайте через `whitenoise`: задайте `STATIC_ROOT` и выполните `collectstatic`
-  в `cmd` перед запуском или при сборке.
+  в `cmd` перед запуском.
 - Медиа храните в бакете через `django-storages` ([Данные](data.md#files)).
 - `SECRET_KEY` и `DEBUG` читайте из переменных окружения. `SECRET_KEY` задайте секретом,
   `DEBUG` по умолчанию держите `False`.

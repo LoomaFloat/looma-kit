@@ -12,11 +12,26 @@
 
 ```yaml
 gpu:
-  chat: { model: Qwen3.8-Flash-Next-NVFP4 }
-  draw: { model: Qwen-Image-2.1 }
+  chat: { model: nvidia/Qwen3.8-Flash-Next-NVFP4 }
+  draw: { model: Qwen/Qwen-Image-2.1 }
 ```
 
 Токен сервиса пускает только к объявленным моделям. Вызов другой модели ответит `403`.
+
+### Сборка модели
+
+У модели может быть несколько сборок (движок с расширениями: vLLM, FreeToken, сборка
+автора). Обычный вызов идёт на любую, площадка выбирает сама по картам узлов; при
+переносе сборку обычно не трогают. Закрепляйте её (`build:` в шаге), только когда
+проекту нужно поведение именно этой сборки: формат вывода, расширение, одинаковый
+результат от вызова к вызову. Ради скорости и цены не закрепляйте: закрепление может
+стоить надбавку автора сборки. Сборки модели: `looma build list <модель>`; выбранную
+проверьте пробным вызовом `looma call <модель> --build <сборка>`.
+
+```yaml
+gpu:
+  chat: { model: Qwen/Qwen3-8B, build: bob/v100 }
+```
 
 ## Типы моделей
 
@@ -42,7 +57,7 @@ from openai import OpenAI
 
 client = OpenAI(base_url=os.environ["LOOMA_API_URL"],
                 api_key=os.environ["LOOMA_APP_TOKEN"])
-reply = client.chat.completions.create(model="Qwen3.8-Flash-Next-NVFP4",
+reply = client.chat.completions.create(model="nvidia/Qwen3.8-Flash-Next-NVFP4",
                                        messages=[{"role": "user", "content": "Привет"}])
 ```
 
@@ -64,11 +79,11 @@ const client = new OpenAI({ baseURL: process.env.LOOMA_API_URL,
 from loomafloat import Looma, client_of
 
 looma = Looma()                                   # LOOMA_APP_TOKEN и LOOMA_API_URL из окружения
-text = looma.chat("Qwen3.8-Flash-Next-NVFP4", "Придумай имя коту")
-for piece in looma.chat_stream("Qwen3.8-Flash-Next-NVFP4", messages): ...
-png = looma.image("Qwen-Image-2.1", "рыжий кот в скафандре", size="1024x1024")[0]
-edited = looma.image("Qwen-Image-2.1", "надень шляпу", images=[png])[0]
-mp4 = looma.video("MiniMax-H3", "A red fox in a snowy forest", wait=True).content()
+text = looma.chat("nvidia/Qwen3.8-Flash-Next-NVFP4", "Придумай имя коту")
+for piece in looma.chat_stream("nvidia/Qwen3.8-Flash-Next-NVFP4", messages): ...
+png = looma.image("Qwen/Qwen-Image-2.1", "рыжий кот в скафандре", size="1024x1024")[0]
+edited = looma.image("Qwen/Qwen-Image-2.1", "надень шляпу", images=[png])[0]
+mp4 = looma.video("MiniMaxAI/MiniMax-H3", "A red fox in a snowy forest", wait=True).content()
 ```
 
 **Клиенты маркетплейса.** Если в манифесте `access: clients`, записывайте вызовы
@@ -79,10 +94,11 @@ mp4 = looma.video("MiniMax-H3", "A red fox in a snowy forest", wait=True).conten
 
 ## Своя модель в каталоге
 
-Если моделей сети не хватает, автор добавляет в каталог свою: настройку поверх модели
-сети (системный промпт, параметры, поля входа), модель с адаптером LoRA, модель со
-своими весами на движке площадки или модель на своём движке. Начинайте с самого лёгкого,
-что подходит: настройке не нужны свои видеокарты. Подробно:
+Если моделей сети не хватает, автор добавляет в каталог своё: рецепт-настройку поверх
+модели сети (системный промпт, параметры, поля входа; его зовут из `gpu:` по имени
+`автор/рецепт`, как модель), модель с адаптером LoRA, модель со своими весами на движке
+площадки или модель на своём движке. Начинайте с самого лёгкого, что подходит: рецепту
+не нужны свои видеокарты. Подробно:
 [Свои модели](https://github.com/LoomaFloat/looma-kit/blob/main/docs/own-models.md).
 
 ## Свой код на видеокарте: движок
@@ -114,8 +130,8 @@ mp4 = looma.video("MiniMax-H3", "A red fox in a snowy forest", wait=True).conten
 | Веса моделей в репозитории | уберите из релиза через `.loomaignore` |
 
 После замены уберите из зависимостей `torch`, `tensorflow`, `transformers`,
-`diffusers` и подобные пакеты, если их больше ничего не использует: сборке даётся
-1 ГБ памяти и 30 минут, а образ с ними весит гигабайты.
+`diffusers` и подобные пакеты, если их больше ничего не использует: релиз собирается
+с 1 ГБ памяти и до 30 минут, а образ с ними весит гигабайты.
 
 ## Как ведут себя модели
 

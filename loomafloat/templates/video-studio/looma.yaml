@@ -8,7 +8,7 @@ processes:
 data:
   bucket: {}          # ролики галереи (AWS_* и LOOMA_BUCKET в окружении)
 gpu:
-  video: { model: MiniMax-H3 }
+  video: { model: MiniMaxAI/MiniMax-H3 }
 # Событие для учёта по клиентам каталога: готовый ролик.
 # Цену события в рублях задаёт поле price, например `price: 49`; без цены событие бесплатное.
 events:

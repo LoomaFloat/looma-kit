@@ -122,7 +122,7 @@ def test_a_failed_build_shows_the_log_tail(api, capsys, tmp_path, monkeypatch):
     run(capsys, "init", "bot")
     state.fail_build = True
     code, out, err = run(capsys, "deploy", "bot")
-    assert code == 1 and "сборка не удалась" in err
+    assert code == 1 and "релиз не собрался" in err
     assert "ERROR: pip failed" in out
 
 
@@ -395,6 +395,8 @@ def test_own_model_from_weights_to_publication(api, capsys):
 
 
 def test_preset_over_a_catalog_model(api, capsys, tmp_path):
+    """Настройка поверх модели теперь рецепт: его зовут по имени, у него надбавка
+    и публикация. Прежние команды модели отвечают подсказкой."""
     base, state = api
     login(base, capsys)
     state.handle = "anna"
@@ -403,32 +405,31 @@ def test_preset_over_a_catalog_model(api, capsys, tmp_path):
     path = tmp_path / "preset.json"
     path.write_text(json.dumps(preset, ensure_ascii=False), encoding="utf-8")
 
-    code, _out, err = run(capsys, "model", "add", "translate", "--base", "chat-model")
-    assert code == 1 and "Одно из четырёх" in err
     code, _out, err = run(capsys, "model", "add", "translate", "--base", "chat-model",
-                          "--preset", str(path), "--always")
-    assert code == 1 and "нет своих реплик" in err
-    code, _out, err = run(capsys, "model", "add", "translate", "--base", "chat-model",
-                          "--preset", str(tmp_path / "нет.json"))
-    assert code == 1 and "не прочитать" in err
+                          "--preset", str(path))
+    assert code == 1 and "теперь рецепт" in err and "looma recipe add" in err
+    code, _out, err = run(capsys, "model", "set", "translate", "--preset", str(path))
+    assert code == 1 and "looma recipe add" in err
 
-    code, out, _err = run(capsys, "model", "add", "translate", "--base", "chat-model",
-                          "--preset", str(path), "--summary", "Перевод договоров")
-    assert code == 0 and "anna/translate: настройка" in out
-    assert "работает на: chat-model (своих реплик нет)" in out and "без надбавки" in out
-    sent = json.loads([c for c in state.calls if c[:2] == ("POST", "/api/services")][-1][3])
-    assert sent == {"name": "translate", "summary": "Перевод договоров", "base": "chat-model",
-                    "preset": preset}
-
-    path.write_text(json.dumps({"system": "Ты редактор."}), encoding="utf-8")
-    code, out, _err = run(capsys, "model", "set", "translate", "--preset", str(path), "--price",
-                          "out=50")
-    assert code == 0 and "надбавка: выход 50,00 ₽ за 1M токенов" in out
-    assert state.entries[0]["preset"] == {"system": "Ты редактор."}
-    code, out, _err = run(capsys, "model", "show", "translate")
-    assert code == 0 and '"system": "Ты редактор."' in out
-    code, out, _err = run(capsys, "model", "list")
-    assert "настройка" in out and "поверх chat-model" in out
+    code, out, err = run(capsys, "recipe", "add", "translate", "--base", "chat-model",
+                         "--preset", str(path), "--summary", "Перевод договоров",
+                         "--price", "out=0.5")
+    assert code == 0, err
+    assert "зовут по имени: gpu: { шаг: { model: anna/translate } }" in out
+    assert "зовёте только вы" in out and "looma recipe publish anna/translate" in out
+    sent = json.loads([c for c in state.calls if c[:2] == ("POST", "/api/recipes")][-1][3])
+    assert sent == {"name": "translate", "kind": "preset", "base": "chat-model",
+                    "preset": preset, "summary": "Перевод договоров", "price": {"price_out": 50}}
+    code, out, _err = run(capsys, "recipe", "set", "translate", "--price", "out=0.8")
+    assert code == 0 and "надбавка выход за 1M токенов 0.8 ₽" in out
+    code, out, _err = run(capsys, "recipe", "set", "translate", "--free")
+    assert code == 0 and "без надбавки" in out
+    code, out, _err = run(capsys, "recipe", "publish", "translate")
+    assert code == 0 and "отправлен на проверку площадки" in out and "содержимое остаётся скрытым" in out
+    code, out, _err = run(capsys, "recipe", "show", "translate")
+    assert "зовут по имени anna/translate: на проверке перед публикацией" in out
+    code, out, _err = run(capsys, "recipe", "open", "translate")
+    assert code == 0 and "целиком и смогут скопировать" in out
 
     # SDK: настройку со своим входом зовут полями вместо сообщений.
     looma = Looma(api_url=base, key=fake_api.KEY)
@@ -551,12 +552,12 @@ def test_image_engine_states_in_the_list(api, capsys):
                          {"number": 2, "status": "pending", "note": "", "form": "image",
                           "build": "building", "source": {"commit": "e" * 40}},
                          {"number": 1, "status": "rejected", "form": "image", "build": "failed",
-                          "note": "сборка не удалась: exited with code 1",
+                          "note": "образ не собрался: exited with code 1",
                           "log": "step 3/5\npip: no such package", "source": {"commit": "d" * 40}}]}]
     code, out, _err = run(capsys, "engine")
     assert code == 0
     assert "версия 2: образ собирается" in out and "версия 1: образ не собран" in out
-    assert "сборка: сборка не удалась: exited with code 1" in out
+    assert "    образ не собрался: exited with code 1" in out
     assert "pip: no such package" in out and "ревью" not in out
 
 
@@ -736,10 +737,41 @@ def test_comfyui_graph_from_inspect_to_a_model(api, capsys, tmp_path):
 
     code, out, err = run(capsys, "model", "check", "--from", str(described))
     assert code == 0, err
-    assert "граф проходит: ComfyUI 0.46.0, род image" in out and "встанет в сети" in out
+    assert "граф проходит: ComfyUI 0.46.0, род image" in out and "граф считается на реплике" in out
+    assert f"looma recipe add portrait --from {described}" in out
     sent = state.model_checks[-1]
     assert sent["engine"] == "comfyui" and sent["graph"] == GRAPH
     assert sent["description"] == text
+
+    # Граф заводят рецептом: его зовут по имени, цена за вызов; моделью — нет.
+    code, out, err = run(capsys, "recipe", "add", "portrait", "--from", str(described),
+                         "--price", "call=3")
+    assert code == 0, err
+    assert "зовут по имени" in out and "цена за вызов 3 ₽" in out
+    assert "looma recipe publish anna/portrait" in out
+    code, _out, err = run(capsys, "recipe", "add", "portrait", "--from", str(described),
+                          "--price", "image=3")
+    assert code == 1 and "call=рубли" in err
+    code, _out, err = run(capsys, "recipe", "model", "anna/portrait", "--name", "x")
+    assert code == 1 and "моделью не делают" in err and "--price call=рубли" in err
+    code, out, err = run(capsys, "recipe", "publish", "anna/portrait")
+    assert code == 0 and "на проверку" in out
+    # Граф на своей сборке ComfyUI и своих узлах (шаг 5).
+    code, out, err = run(capsys, "recipe", "add", "kj", "--from", str(described),
+                         "--build", "anna/kj-comfyui", "--own")
+    assert code == 0, err
+    assert state.recipes["anna/kj"]["build"] == "anna/kj-comfyui"
+    assert state.recipes["anna/kj"]["own"] is True
+    assert "считает сборка anna/kj-comfyui на ваших узлах" in out
+    code, out, err = run(capsys, "recipe", "show", "anna/kj")
+    assert code == 0 and "считает сборка anna/kj-comfyui на узлах автора" in out
+    code, out, err = run(capsys, "recipe", "show", "anna/portrait")
+    assert "считает общая сборка ComfyUI" in out
+    code, _out, err = run(capsys, "recipe", "add", "kj", "--from", str(described), "--own")
+    assert code == 1 and "--build looma/comfyui" in err
+    code, _out, err = run(capsys, "recipe", "add", "kj", "--engine", "anna/echo",
+                          "--build", "anna/kj-comfyui")
+    assert code == 1 and "рецепт полей стоит на движке автора" in err
 
     code, out, err = run(capsys, "model", "add", "portrait", "--from", str(described))
     assert code == 0, err
@@ -829,7 +861,7 @@ def test_comfyui_graph_runs_without_a_model(api, capsys, tmp_path, monkeypatch):
     assert saved == ["0_9_ComfyUI_0.png", "1_15_prev.png"]
     assert (out_dir / "0_9_ComfyUI_0.png").read_bytes().startswith(b"PNG:/files/cmp_")
     assert "узел 14, text: [\"готово\"]" in out
-    assert "looma comfy inspect cmp_" in out and "looma model add имя --from" in out
+    assert "looma comfy inspect cmp_" in out and "looma recipe add имя --from" in out
     code, out, err = run(capsys, "comfy", "runs")
     assert code == 0 and "готово" in out
     run_id = out.split()[0]
@@ -911,7 +943,7 @@ def test_editor_opens_by_its_address(api, capsys, monkeypatch):
     assert "открыт в браузере" in out and "доступ к вашему каталогу" in out
     code, out, _err = run(capsys, "comfy", "editor", "--no-wait")
     assert code == 0 and len(opened) == 1 and "https://comfyui.apps.example.ru/" in out
-    assert "витрины" in out and "Сделать моделью" in out
+    assert "витрины" in out and "«Опубликовать»" in out and "«Открыть авторам»" in out
 
 
 def test_submitted_node_set_goes_into_the_graph_description(api, capsys, tmp_path):
@@ -965,21 +997,25 @@ def test_call_video_waits_and_saves(api, capsys, tmp_path):
 
 
 def test_weights_records_and_a_model_from_one(api, capsys):
-    """`looma weights`: запись весов закрепляет коммит, модель собирается из неё."""
+    """`looma weights`: репозиторий целиком — одна общая запись по адресу
+    (шаг 4), отдельный файл — своя запись автора; модель собирается из записи."""
     base, state = api
     login(base, capsys)
-    code, _out, err = run(capsys, "weights", "add", "anna/qwen-legal")
-    assert code == 1 and "имя автора" in err
-    state.handle = "anna"
     code, out, err = run(capsys, "weights", "add", "https://huggingface.co/anna/qwen-legal",
                          "--summary", "Юридические тексты")
     assert code == 0, err
-    assert "anna/qwen-legal: anna/qwen-legal, 3.0 ГиБ, коммит cccccccc, версия 1" in out
-    assert "--weights anna/qwen-legal" in out
-    code, out, _err = run(capsys, "weights", "add", "anna/qwen-legal")
-    assert "коммит тот же, версия 1" in out
+    assert "anna/qwen-legal: 3.0 ГиБ, коммит cccccccc, версия 1; запись площадки, общая" in out
+    assert "looma model add --weights anna/qwen-legal" in out
+    code, out, _err = run(capsys, "weights", "add", "anna/qwen-legal", "--name", "legal")
+    assert "anna/qwen-legal: уже есть, 3.0 ГиБ" in out and "коммит тот же, версия 1" in out
+    assert "имя записи это адрес весов" in out
+    state.models_on = {"anna/qwen-legal": "anna/qwen-legal"}
     code, out, _err = run(capsys, "weights", "add", "anna/qwen-legal", "--revision", "e" * 40)
     assert "версия 2" in out and "коммит eeeeeeee" in out
+    assert "модель на этих весах уже есть: anna/qwen-legal" in out and "подхватит сама" in out
+    code, _out, err = run(capsys, "weights", "add", "anna/style/lora.safetensors")
+    assert code == 1 and "имя автора" in err, "своя запись файла — с именем автора"
+    state.handle = "anna"
     code, _out, err = run(capsys, "weights", "add", "anna/style/lora.ckpt")
     assert code == 1 and "safetensors" in err
     code, out, _err = run(capsys, "weights", "add", "anna/style/lora.safetensors",
@@ -987,25 +1023,26 @@ def test_weights_records_and_a_model_from_one(api, capsys):
     assert code == 0 and "anna/style/lora.safetensors (папка loras)" in out
     assert "--weights" not in out, "отдельный файл модели на движке не годится"
     code, out, _err = run(capsys, "weights")
-    assert "свои веса: 2 из 100" in out and "anna/qwen-legal" in out and "видите только вы" in out
-    assert "открытые веса авторов: 1" in out and "bob/whisper" in out
-    code, out, _err = run(capsys, "weights", "open", "qwen-legal")
-    assert code == 0 and "anna/qwen-legal: открыта" in out
-    code, out, _err = run(capsys, "weights", "show", "qwen-legal")
-    assert "открыта авторам" in out and "версия 2: коммит eeeeeeeeeeee" in out
-    code, out, err = run(capsys, "model", "add", "legal", "--weights", "qwen-legal")
+    assert "свои веса: 1 из 100" in out and "anna/style" in out and "видите только вы" in out
+    assert "bob/whisper" in out and "anna/qwen-legal" in out
+    code, out, _err = run(capsys, "weights", "open", "style")
+    assert code == 0 and "anna/style: открыта" in out
+    code, out, _err = run(capsys, "weights", "show", "anna/qwen-legal")
+    assert "версия 2: коммит eeeeeeeeeeee" in out
+    code, out, err = run(capsys, "model", "add", "--weights", "anna/qwen-legal")
     assert code == 0, err
     sent = [c for c in state.calls if c[0] == "POST" and c[1] == "/api/services"]
     assert json.loads(sent[-1][3])["weights"] == "anna/qwen-legal"
     code, _out, err = run(capsys, "model", "add", "x", "--weights", "anna/qwen-legal",
                           "--repo", "anna/qwen-legal")
     assert code == 1 and "--repo" in err
-    code, out, _err = run(capsys, "weights", "rm", "anna/qwen-legal")
+    code, out, _err = run(capsys, "weights", "rm", "style")
     assert code == 0 and "работают дальше" in out
 
 
 def test_recipes_versions_copy_and_a_model(api, capsys, tmp_path):
-    """`looma recipe`: свой рецепт с версиями, копия открытого, модель из рецепта."""
+    """`looma recipe`: свой рецепт с версиями, копия открытого, публикация и
+    открытие авторам; рецепт-настройку моделью не делают."""
     base, state = api
     login(base, capsys)
     state.handle = "anna"
@@ -1016,13 +1053,13 @@ def test_recipes_versions_copy_and_a_model(api, capsys, tmp_path):
     code, out, err = run(capsys, "recipe", "add", "loud", "--base", "chat-model",
                          "--preset", str(preset))
     assert code == 0, err
-    assert "anna/loud: версия 1, черновик" in out
+    assert "anna/loud: версия 1; зовут по имени" in out
     preset.write_text(json.dumps({"system": "Ещё громче."}), encoding="utf-8")
     code, out, _err = run(capsys, "recipe", "add", "loud", "--base", "chat-model",
                           "--preset", str(preset))
     assert "версия 2" in out
     code, out, _err = run(capsys, "recipe")
-    assert "anna/loud  настройка поверх модели на chat-model  версия 2" in out
+    assert "anna/loud  настройка на chat-model  версия 2  зовёте только вы" in out
     assert "открытые рецепты авторов: 1" in out and "bob/tone" in out
     code, out, _err = run(capsys, "recipe", "copy", "bob/tone", "--name", "tone")
     assert code == 0 and "anna/tone: копия bob/tone" in out
@@ -1030,18 +1067,46 @@ def test_recipes_versions_copy_and_a_model(api, capsys, tmp_path):
     assert "основано на bob/tone, версия 1" in out
     code, out, _err = run(capsys, "recipe", "publish", "loud")
     assert "отправлен на проверку" in out
+    code, out, _err = run(capsys, "recipe", "open", "loud")
+    assert "после неё его увидят целиком" in out
+    code, out, _err = run(capsys, "recipe", "close", "loud")
+    assert "содержимое видите только вы" in out
     code, _out, err = run(capsys, "recipe", "model", "loud")
     assert code == 1 and "--name" in err
     code, out, err = run(capsys, "recipe", "model", "tone", "--name", "tone-bot")
-    assert code == 0, err
-    sent = [c for c in state.calls if c[0] == "POST" and c[1] == "/api/services"]
-    assert json.loads(sent[-1][3]) == {"name": "tone-bot", "recipe": "anna/tone"}
+    assert code == 1 and "зовут по имени anna/tone" in err, "настройку моделью не делают"
     code, out, err = run(capsys, "model", "add", "loud-bot", "--recipe", "loud")
-    assert code == 0, err
-    sent = [c for c in state.calls if c[0] == "POST" and c[1] == "/api/services"]
-    assert json.loads(sent[-1][3])["recipe"] == "anna/loud"
+    assert code == 1 and "зовут по имени anna/loud" in err
     code, out, _err = run(capsys, "recipe", "rm", "loud")
-    assert code == 0 and "anna/loud убран" in out
+    assert code == 0 and "anna/loud убран: по имени больше не отвечает" in out
+
+
+def test_recipe_try_and_draft_call(api, capsys, tmp_path, monkeypatch):
+    """Черновики вместо прогонов: `looma recipe try` заводит версию и зовёт её,
+    `looma call автор/рецепт@N` зовёт версию; настройка отвечает как модель."""
+    base, state = api
+    login(base, capsys)
+    state.handle = "anna"
+    monkeypatch.setattr("loomafloat.cli.time.sleep", lambda s: None)
+    code, out, err = run(capsys, "recipe", "try", "loud", "--engine", "bob/echo", "--set",
+                         "tone=loud", "--input", "text=привет", "--out", str(tmp_path / "a.json"))
+    assert code == 0, err
+    assert "anna/loud: версия 1, зову черновиком anna/loud@1" in out
+    assert state.drafts[-1] == {"model": "anna/loud@1", "inputs": {"text": "привет"}}
+    assert (tmp_path / "a.json").read_text(encoding="utf-8") == '{"output": "ПРИВЕТ"}'
+    code, out, err = run(capsys, "recipe", "try", "loud", "--input", "text=ещё")
+    assert code == 0, err
+    assert state.drafts[-1]["model"] == "anna/loud@черновик", "без содержимого — свежая версия"
+    code, out, err = run(capsys, "call", "anna/loud@1", "--input", "text=x", "--no-wait")
+    assert code == 0 and "looma job cmp_" in out
+    preset = tmp_path / "tone.json"
+    preset.write_text(json.dumps({"system": "Громко."}), encoding="utf-8")
+    run(capsys, "recipe", "add", "tone", "--base", "chat-model", "--preset", str(preset))
+    code, out, err = run(capsys, "call", "anna/tone@1", "привет")
+    assert code == 0, err
+    assert state.chats[-1]["model"] == "anna/tone@1", "черновик настройки зовут как модель"
+    code, _out, err = run(capsys, "run", "bob/echo", "--set", "tone=loud", "--no-wait")
+    assert code == 0 and "looma recipe try" in err, "прежняя команда подсказывает новую"
 
 
 def test_run_takes_the_recipe_in_the_request(api, capsys, tmp_path, monkeypatch):
@@ -1058,11 +1123,11 @@ def test_run_takes_the_recipe_in_the_request(api, capsys, tmp_path, monkeypatch)
     sent = state.computes["cmp_1"]["body"]
     assert sent == {"engine": "bob/echo", "recipe": {"tone": "loud", "repeat": 2},
                     "inputs": {"text": "привет"}}
-    assert "прогон на движке bob/echo, версия 2" in out
+    assert "на движке bob/echo, версия 2" in out
     assert json.loads(out_file.read_text(encoding="utf-8")) == {"output": "ПРИВЕТ"}
     assert "looma model add <имя> --engine bob/echo --set tone=loud --set repeat=2" in out
     code, out, _err = run(capsys, "run", "bob/echo", "--recipe", "bob/tone", "--no-wait")
-    assert code == 0 and "cmp_2: прогон на bob/echo принят" in out
+    assert code == 0 and "cmp_2: вызов на bob/echo принят" in out
     assert state.computes["cmp_2"]["body"]["recipe_ref"] == "bob/tone"
     code, _out, err = run(capsys, "run", "bob/echo", "--recipe", "bob/tone", "--set", "a=1")
     assert code == 1 and "что-то одно" in err
@@ -1126,3 +1191,90 @@ def test_graph_recipe_add_show_and_model(api, capsys, tmp_path):
     assert "output" in sent[0]["description"]
     code, _out, err = run(capsys, "recipe", "add", "x", "--graph", str(graph), "--base", "m")
     assert code == 1 and "рецепт чего" in err
+
+
+def test_models_by_weights_address_and_hf_accounts(api, capsys, monkeypatch):
+    """Шаг 4: модель ищут по адресу весов до того, как заводить; свои веса
+    подтверждают входом через HuggingFace."""
+    base, state = api
+    login(base, capsys)
+    state.models = [{"id": "Qwen/Qwen3-8B", "kind": "text", "status": "cold",
+                     "aliases": ["qwen-8b"], "weights": "Qwen/Qwen3-8B"},
+                    {"id": "chat-model", "kind": "text", "status": "ready"}]
+    code, out, _err = run(capsys, "models", "qwen/qwen3-8b")
+    assert code == 0 and "Qwen/Qwen3-8B" in out and "прежнее имя qwen-8b" in out
+    assert "chat-model" not in out
+    code, out, _err = run(capsys, "models", "https://huggingface.co/anna/legal")
+    assert "модели https://huggingface.co/anna/legal в каталоге нет" in out
+    assert "looma model add --repo" in out
+    code, out, _err = run(capsys, "hf")
+    assert "подтверждённых аккаунтов HuggingFace нет" in out and "looma hf login" in out
+    monkeypatch.setattr("webbrowser.open", lambda url: False)
+    code, out, _err = run(capsys, "hf", "login")
+    assert code == 0 and "откройте в браузере" in out and "/api/auth/huggingface/start" in out
+    state.hf = {"anna-lab"}
+    code, out, _err = run(capsys, "hf")
+    assert "anna-lab: аккаунт, модели на его весах ваши" in out
+    code, out, _err = run(capsys, "hf", "forget", "anna-lab")
+    assert code == 0 and "снова модели площадки" in out
+    state.hf_enabled = False
+    code, _out, err = run(capsys, "hf", "login")
+    assert code == 1 and "не настроен" in err
+
+
+def test_builds_list_add_attach_and_pinned_call(api, capsys):
+    """Шаг 5: сборки, своя сборка из движка и расширений, присоединить к модели,
+    закреплённый пробный вызов."""
+    base, state = api
+    login(base, capsys)
+    state.models = [{"id": "Qwen/Qwen3-8B", "kind": "text", "status": "ready",
+                     "builds": ["looma/torch", "looma/vllm"]}]
+    code, out, _err = run(capsys, "models")
+    assert code == 0 and "сборки looma/torch, looma/vllm" in out
+    code, out, _err = run(capsys, "build", "list")
+    assert code == 0 and "looma/vllm: vLLM" in out and "карты: 4090, A30" in out
+    assert "bob/v100 (bob): FreeToken на V100" in out and "надбавка за закрепление" in out
+    code, out, _err = run(capsys, "build", "list", "Qwen/Qwen3-8B")
+    assert "Qwen/Qwen3-8B: сборки looma/torch, looma/vllm" in out and "--build" in out
+    code, out, _err = run(capsys, "build", "show", "bob/v100")
+    assert "карты: V100" in out and "выход за 1M токенов 0.5 ₽" in out
+    assert "build: bob/v100" in out
+
+    code, _out, err = run(capsys, "build", "add", "kj", "--engine", "looma/comfyui")
+    assert code == 1 and "движок и расширения" in err
+    code, out, _err = run(capsys, "build", "add", "kj", "--engine", "looma/comfyui",
+                          "--ext", "anna/kjmini", "--summary", "ComfyUI с KJ", "--surcharge",
+                          "call=1")
+    assert code == 0 and "anna/kj (автор anna)" in out and "anna/kjmini@1" in out
+    assert state.builds["anna/kj"]["surcharge"] == {"price_call": 100}
+    code, out, _err = run(capsys, "build", "set", "anna/kj", "--cards", "Ada и новее")
+    assert code == 0 and "карты: Ада и новее" not in out and "карты: Ada и новее" in out
+
+    code, out, _err = run(capsys, "build", "attach", "Qwen/Qwen3-8B", "bob/v100")
+    assert code == 0 and "присоединена к модели Qwen/Qwen3-8B" in out
+    assert "looma call Qwen/Qwen3-8B --build bob/v100" in out
+    code, out, _err = run(capsys, "build", "attach", "Qwen/Qwen3-8B", "looma/torch", "--own",
+                          "--name", "home")
+    assert "anna/home: ваша сборка модели на ваших узлах" in out
+    assert state.attached[-1] == {"model": "Qwen/Qwen3-8B", "build": "looma/torch",
+                                  "own": True, "name": "home"}
+
+    code, out, _err = run(capsys, "call", "Qwen/Qwen3-8B", "привет", "--build", "looma/vllm")
+    assert code == 0 and "эхо: привет" in out
+    assert state.chats[-1]["build"] == "looma/vllm"
+    code, _out, err = run(capsys, "call", "Qwen/Qwen3-8B", "привет", "--build", "bob/нет")
+    assert code == 1 and "сборки bob/нет нет" in err
+
+
+def test_build_detach_finds_the_row_among_own_models(api, capsys):
+    base, state = api
+    login(base, capsys)
+    state.entries = [{"id": 7, "label": "anna/legal", "name": "anna/legal", "aliases": [],
+                      "form": "heavy", "kind": "text", "status": "cold",
+                      "builds": [{"id": 7, "build": "looma/torch", "label": "anna/legal"},
+                                 {"id": 9, "build": "looma/vllm",
+                                  "label": "anna/legal#looma/vllm"}]}]
+    code, out, _err = run(capsys, "build", "detach", "anna/legal", "looma/vllm")
+    assert code == 0 and "отцеплена" in out and state.detached == [9]
+    code, _out, err = run(capsys, "build", "detach", "Qwen/Qwen3-8B", "looma/vllm")
+    assert code == 1 and "администратор" in err

@@ -18,7 +18,7 @@
 
 | Шаг в `gpu` | Модель | Зачем |
 |---|---|---|
-| `chat` | `Qwen3.8-Flash-Next-NVFP4` | ответ в чате и в инструменте `ask` |
+| `chat` | `nvidia/Qwen3.8-Flash-Next-NVFP4` | ответ в чате и в инструменте `ask` |
 
 Другую модель укажите в `gpu.chat` и в секрете `ASSISTANT_MODEL` (или в константе
 `MODEL` в `app.py`). Сервис вызывает только модели из раздела `gpu`, остальные отвечают
@@ -37,7 +37,7 @@
 | Секрет | Что задаёт |
 |---|---|
 | `ASSISTANT_SYSTEM` | характер ассистента: системную подсказку модели |
-| `ASSISTANT_MODEL` | модель вместо `Qwen3.8-Flash-Next-NVFP4`; она должна быть и в `gpu` |
+| `ASSISTANT_MODEL` | модель вместо `nvidia/Qwen3.8-Flash-Next-NVFP4`; она должна быть и в `gpu` |
 
 ```bash
 looma secrets set ASSISTANT_SYSTEM="Ты вежливый юрист. Отвечай коротко."

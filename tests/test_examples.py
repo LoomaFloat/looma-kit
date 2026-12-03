@@ -41,7 +41,7 @@ def _clean_copy(example: str, tmp_path: Path) -> Path:
 
 
 def _models(manifest: str) -> set:
-    return set(re.findall(r"\{\s*model:\s*([\w.-]+)\s*\}", manifest))
+    return set(re.findall(r"\{\s*model:\s*([\w./-]+)\s*\}", manifest))
 
 
 def test_every_example_folder_is_checked():

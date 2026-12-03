@@ -25,7 +25,7 @@ from pathlib import Path
 
 from loomafloat import Looma, LoomaError, client_of
 
-MODEL = os.environ.get("STUDIO_MODEL", "Qwen-Image-2.1")
+MODEL = os.environ.get("STUDIO_MODEL", "Qwen/Qwen-Image-2.1")
 SIZES = ("1024x1024", "1344x768", "768x1344")
 looma = Looma()
 _ID = re.compile(r"^[0-9a-f]{12}-[0-9a-f]{6}$")

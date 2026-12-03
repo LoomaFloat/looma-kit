@@ -8,7 +8,7 @@ processes:
   web: { cmd: "python app.py", port: 8080, min: 0, max: 1 }
 # Модели, которые сервис вызывает своим токеном (LOOMA_APP_TOKEN):
 # gpu:
-#   chat: { model: Qwen3.8-Flash-Next-NVFP4 }
+#   chat: { model: nvidia/Qwen3.8-Flash-Next-NVFP4 }
 # События для charge и их цены в рублях; без price событие бесплатное:
 # events:
 #   - { name: answer, title: Ответ, price: 2 }

@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from loomafloat import Looma, LoomaError, client_of
 
-MODEL = os.environ.get("ASSISTANT_MODEL", "Qwen3.8-Flash-Next-NVFP4")
+MODEL = os.environ.get("ASSISTANT_MODEL", "nvidia/Qwen3.8-Flash-Next-NVFP4")
 SYSTEM = os.environ.get("ASSISTANT_SYSTEM", "Ты — дружелюбный ассистент. Отвечай по делу, "
                                             "на языке вопроса.")
 MAX_MESSAGES = 40

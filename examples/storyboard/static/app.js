@@ -22,7 +22,7 @@ const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 let config = {
   formats: ["16:9", "9:16", "1:1"], seconds: [5, 10], qualities: ["draft", "fast"],
-  models: { script: "Qwen3.8-Flash-Next-NVFP4", frames: "Qwen-Image-2.1", video: "MiniMax-H3" },
+  models: { script: "nvidia/Qwen3.8-Flash-Next-NVFP4", frames: "Qwen/Qwen-Image-2.1", video: "MiniMaxAI/MiniMax-H3" },
 };
 /** Открытый проект: данные, вкладка, черновики полей. На главной null. */
 let current = null;

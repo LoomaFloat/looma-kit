@@ -12,7 +12,7 @@ loomafloat @ git+https://github.com/LoomaFloat/looma-kit
 ```
 
 Шаблонам с моделями `looma init` кладёт копию SDK в папку `loomafloat/` проекта, и
-сборка на площадке не ходит за ним в PyPI. Обновить копию: `looma sdk`. Если код
+релиз на площадке собирается без похода за ним в PyPI. Обновить копию: `looma sdk`. Если код
 импортирует `loomafloat`, а копии нет, `looma deploy` положит её сам. Команды описаны в
 справке [CLI](cli.md).
 
@@ -22,12 +22,12 @@ loomafloat @ git+https://github.com/LoomaFloat/looma-kit
 from loomafloat import Looma
 
 looma = Looma()
-text = looma.chat("Qwen3.8-Flash-Next-NVFP4", "Придумай имя коту")
-png = looma.image("Qwen-Image-2.1", "рыжий кот в скафандре", size="1024x1024")[0]
-edit = looma.image("Qwen-Image-2.1", "надень на кота шляпу", images=["cat.png"])[0]
-vectors = looma.embed("bge-m3", ["первый кусок", "второй кусок"], input_type="document")
-best = looma.rerank("bge-reranker-v2-m3", "вопрос", ["кусок 1", "кусок 2"], top_n=1)
-mp4 = looma.video("MiniMax-H3", "A red fox in a snowy forest", quality="fast").content()
+text = looma.chat("nvidia/Qwen3.8-Flash-Next-NVFP4", "Придумай имя коту")
+png = looma.image("Qwen/Qwen-Image-2.1", "рыжий кот в скафандре", size="1024x1024")[0]
+edit = looma.image("Qwen/Qwen-Image-2.1", "надень на кота шляпу", images=["cat.png"])[0]
+vectors = looma.embed("BAAI/bge-m3", ["первый кусок", "второй кусок"], input_type="document")
+best = looma.rerank("BAAI/bge-reranker-v2-m3", "вопрос", ["кусок 1", "кусок 2"], top_n=1)
+mp4 = looma.video("MiniMaxAI/MiniMax-H3", "A red fox in a snowy forest", quality="fast").content()
 ```
 
 `Looma()` берёт адрес и токен из `LOOMA_API_URL` и `LOOMA_APP_TOKEN`: их кладёт в
@@ -41,25 +41,34 @@ mp4 = looma.video("MiniMax-H3", "A red fox in a snowy forest", quality="fast").c
 
 | Метод | Что делает |
 |---|---|
-| `chat(model, messages=None, **params)` | ответ модели текстом. `messages` бывает строкой (одно сообщение пользователя) или списком сообщений в формате OpenAI. Остальные параметры как в OpenAI: `temperature`, `max_tokens` и другие. [Настройку автора](own-models.md#call) с полями входа вызывают без сообщений: `chat("anna/contract-translator", input={"text": "…"})` |
+| `chat(model, messages=None, **params)` | ответ модели текстом (`build="…"` в `params` закрепляет сборку, так же у `chat_stream`, `image`, `video`). `messages` бывает строкой (одно сообщение пользователя) или списком сообщений в формате OpenAI. Остальные параметры как в OpenAI: `temperature`, `max_tokens` и другие. [Рецепт автора](own-models.md#call) с полями входа вызывают без сообщений: `chat("anna/contract-translator", input={"text": "…"})` |
 | `chat_stream(model, messages, **params)` | ответ кусками по мере генерации, для чатов, где текст печатается на глазах |
 | `chat_raw(model, messages, **params)` | ответ целиком, как его отдаёт API |
 | `image(model, prompt="", *, images=None, n=1, size=None, **params)` | список изображений PNG байтами. С `images` (файлы, байты, ссылки) правка по ним. Поля движка, например `seed` и `num_inference_steps`, передаются как есть |
-| `embed(model, texts, *, input_type=None, dimensions=None)` | векторы текстов по порядку; строка даёт список из одного вектора. `input_type`: `query` для поиска, `document` для индексации; префиксы моделей e5 и Qwen3 подставляет сервер. `dimensions` укорачивает вектор у моделей с Matryoshka |
-| `rerank(model, query, documents, *, top_n=None)` | документы по убыванию оценки: список `{"index", "relevance_score"}`, где `index` указывает в `documents`; `top_n` оставляет столько лучших |
+| `embed(model, texts, *, input_type=None, dimensions=None, build="")` | векторы текстов по порядку; строка даёт список из одного вектора. `input_type`: `query` для поиска, `document` для индексации; префиксы моделей e5 и Qwen3 подставляет сервер. `dimensions` укорачивает вектор у моделей с Matryoshka |
+| `rerank(model, query, documents, *, top_n=None, build="")` | документы по убыванию оценки: список `{"index", "relevance_score"}`, где `index` указывает в `documents`; `top_n` оставляет столько лучших |
 | `video(model, prompt="", *, seconds=5, wait=False, **params)` | задание на видео; с `wait=True` дождаться готового ролика. Поля как у `POST /v1/videos`: `quality`, `size`, `seed`, `conditions` и другие |
-| `run(model, path="/", *, method="POST", body=None, headers=None, wait=True)` | вызов модели со своим API (движок автора, `автор/модель`): запрос уходит службе как есть, ответ `Answer` (`status`, `headers`, `content`, `text`, `json()`). `body`: байты, строка или объект (уйдёт JSON). С `wait=False` долгое вычисление: ответ `Job` |
-| `job(id)` | задание по номеру (`run_…`, `cmp_…`): `status`, `progress`, `refresh()`, `wait()`, `content()`, `save(путь)`, `cancel()`; выходы файлами (прогон ComfyUI и другие службы с несколькими файлами): `outputs`, `output(номер)`, `save_outputs(папка)` |
-| `compute(engine, *, recipe=None, recipe_ref="", inputs=None, files=None, wait=True)` | разовое вычисление: рецепт в запросе на движке с `runs: true` ([Рецепт в запросе](engines.md#runs)) или граф ComfyUI на `looma/comfyui` (`recipe={"graph": …, "weights": …}`, [прогон без модели](own-models.md#comfyui-run)); в `files` имя и номер файла из `upload(путь)`; ответ `Job`, у ждущего готов `content()`, у ComfyUI ещё `save_outputs(папка)`. Токеном сервиса: только движки из раздела [compute](../skills/looma-port/references/manifest.md#compute), за счёт автора сервиса, без `files` |
+| `run(model, path="/", *, method="POST", body=None, headers=None, wait=True, build="")` | вызов модели со своим API (движок автора, `автор/модель`): запрос уходит службе как есть, ответ `Answer` (`status`, `headers`, `content`, `text`, `json()`). `body`: байты, строка или объект (уйдёт JSON). С `wait=False` долгое вычисление: ответ `Job` |
+| `job(id)` | задание по номеру (`run_…`, `cmp_…`): `status`, `progress`, `refresh()`, `wait()`, `content()`, `save(путь)`, `cancel()`; выходы файлами (граф ComfyUI и другие службы с несколькими файлами): `outputs`, `output(номер)`, `save_outputs(папка)` |
+| `recipes.call(model, *, inputs=None, files=None, wait=True)` | черновик рецепта полей движка или графа ComfyUI заданием, `model` в виде `автор/рецепт@N` или `автор/рецепт@черновик`; ответ `Job` (`content()`, `outputs`, `save_outputs(папка)`). Черновик настройки зовут как модель: `chat("автор/рецепт@N", …)`. Раздел [Черновики](own-models.md#drafts) |
+| `compute(engine, *, recipe=None, recipe_ref="", inputs=None, files=None, wait=True)` | прежний вызов движка с рецептом в запросе, уйдёт в следующем выпуске kit (рецепт ложится черновиком рабочего рецепта `автор/run-<движок>`; вместо него `recipes.add` и `recipes.call`): рецепт в запросе на движке с `runs: true` ([Черновики полей движка](engines.md#runs)) или граф ComfyUI на `looma/comfyui` (`recipe={"graph": …, "weights": …}`, [черновик графа](own-models.md#comfyui-run)); в `files` имя и номер файла из `upload(путь)`; ответ `Job`, у ждущего готов `content()`, у ComfyUI ещё `save_outputs(папка)`. Токеном сервиса: только движки из раздела [compute](../skills/looma-port/references/manifest.md#compute), за счёт автора сервиса, без `files` |
 | `upload(path, purpose="input")` | положить файл в хранилище площадки (`/v1/files`): ответ с номером `id` |
 | `income(period="month")` | доход автора: сервисы, свои модели, доли движков, узлы (ключом автора, не токеном сервиса) |
-| `models()` | модели каталога |
+| `models(query="")` | модели каталога; `query` — имя, прежнее имя или адрес весов (`Qwen/Qwen3-8B`): так ищут модель до того, как заводить свою |
+| `builds` | сборки: `list()`, `get(ref)`, `add(name, engine=…, extensions=[…], summary=, cards=, surcharge=)`, `update(ref, summary=, cards=, surcharge=)`, `attach(model, build, own=False, name="")`, `detach(id)` (номер строки сборки: `id` из ответа `attach` или из `builds` своей модели). Раздел [Сборки](own-models.md#builds) |
+| `hf_accounts()`, `hf_forget(name)` | подтверждённые аккаунты HuggingFace (`{enabled, accounts, login_url}`) и снять подтверждение; модели на их весах принадлежат автору |
 | `for_client(client)` | копия `Looma` с тем же ключом и адресом; её вызовы моделей записываются на клиента каталога |
 | `for_person(key)` | копия `Looma` с токеном сервиса и ключом человека: её `recipes`, `weights` и `entries` действуют в каталоге человека ([Действия в каталоге человека](#person)) |
 | `access` | доступы сервисов к своему каталогу: `list()`, `revoke(id)` (ключом человека, как `looma access`) |
 | `charge(event, client=None, *, quantity=1, id=None)` | отметить событие из раздела `events` для клиента |
 
 Ответ чата, изображения, векторы и оценки SDK ждёт до 15 минут: спящую модель будит первый вызов.
+
+У модели может быть несколько сборок, обычный вызов идёт на любую. Параметр `build`
+любого вызова (`chat(…, build="bob/v100")`, у `run` заголовок `X-Looma-Build`)
+закрепляет сборку: ответит только она. Закрепляют, только когда сервису нужно поведение
+именно этой сборки; то же в манифесте: `build` в шаге `gpu:` ([Закрепить
+сборку](own-models.md#builds-pin)).
 
 ## Клиенты каталога
 
@@ -72,7 +81,7 @@ from loomafloat import Looma, client_of
 
 looma = Looma()
 client = client_of(request.headers)     # псевдоним из X-Looma-Client или None
-answer = looma.for_client(client).chat("Qwen3.8-Flash-Next-NVFP4", question)  # вызов записан на клиента
+answer = looma.for_client(client).chat("nvidia/Qwen3.8-Flash-Next-NVFP4", question)  # вызов записан на клиента
 looma.charge("answer", client, id=request_id)   # событие из раздела events
 ```
 
@@ -138,7 +147,7 @@ def handle(request):
     if person is None:
         return redirect(consent_url("/made"))     # страница согласия площадки и обратно
     made = looma.for_person(person).recipes.add(
-        "contracts", base="Qwen3.8-Flash-Next-NVFP4", preset={"system": "Ты помогаешь юристу…"})
+        "contracts", base="nvidia/Qwen3.8-Flash-Next-NVFP4", preset={"system": "Ты помогаешь юристу…"})
     if "catalog.publish" in rights_of(request.headers):
         looma.for_person(person).recipes.publish(made["ref"])
 ```
@@ -154,15 +163,20 @@ def handle(request):
 | Метод | Что делает |
 |---|---|
 | `recipes.view()` | `{"mine": […], "open": […], "handle"}`: рецепты человека (у каждого `ref`, `version`, `status`, `made_by` с `app` и `title`, если запись завёл сервис) и открытые рецепты авторов |
-| `recipes.add(name, *, base="", preset=None, engine="", fields=None, summary="")` | черновик рецепта: настройка поверх модели (`base`, `preset` с `system`, `template`, `inputs`, `params`) или поля движка (`engine`, `fields`). Ответ с `ref` и `version`; то же имя даёт новую версию |
+| `recipes.add(name, *, base="", preset=None, engine="", fields=None, summary="")` | рецепт человека или его новая версия: настройка поверх модели (`base`, `preset` с `system`, `template`, `inputs`, `params`) или поля движка (`engine`, `fields`). Ответ с `ref`, `version` и `call` (имя, по которому рецепт зовут, публикация); то же имя даёт новую версию. Надбавку (`price`) ключ человека не задаёт: её назначает сам человек в кабинете |
+| `recipes.update(ref, summary=…)` | описание рецепта |
 | `recipes.get(ref)`, `recipes.copy(ref, name="")` | рецепт с версиями; копия открытого рецепта у человека |
-| `recipes.create_model(ref, name)` | модель человека из его рецепта; она спит без вызовов |
+| `recipes.create_model(ref, name)` | модель человека из его рецепта полей; она спит без вызовов. Настройку и граф моделью не делают: их зовут по имени |
 | `weights.add("владелец/репозиторий", summary=…)`, `weights.view()` | запись весов человека; другим авторам она закрыта, открыть её может он сам или сервис с правом `catalog.publish` |
-| `entries.create({"name", "base", "preset"})` | модель человека: те же поля, что у `looma model add`; `min_replicas` больше 0 и цена закрыты |
-| `recipes.publish(ref)`, `entries.publish(id)` | только с правом `catalog.publish`: отправить на проверку площадки |
+| `entries.create({"name", "repo"})` | модель человека: те же поля, что у `looma model add`; `min_replicas` больше 0 и цена закрыты |
+| `recipes.publish(ref)`, `recipes.open(ref)`, `entries.publish(id)` | только с правом `catalog.publish`: опубликовать рецепт (его зовут все), открыть рецепт авторам (смотрят и копируют), опубликовать модель; всё через проверку площадки |
+| `chat("автор/рецепт@N", messages)`, `image("автор/рецепт@N", prompt)` | черновик рецепта-настройки человека: отвечает модель под ним; платит автор сервиса, цена модели без надбавки |
+| `recipes.call("автор/рецепт@N", inputs=…, files=…)` | черновик рецепта полей движка или графа человека заданием, ответ `Job`; время карты платит автор сервиса. Задание досчитается и после того, как ключ истёк: ответ читают свежим ключом того же человека |
 
-Записи ложатся с пометкой «сделано сервисом». Ключ только для записей каталога:
-вызовы моделей делайте обычным `looma`, с ключом человека они получат `403`. Отказ
+Записи ложатся с пометкой «сделано сервисом». Из вызовов ключу открыты только черновики
+рецептов человека (`автор/рецепт@N`); в `gpu:` их не объявляют. Модели и опубликованные
+рецепты зовите обычным `looma`: с ключом человека они получат `403`, а сервисный токен,
+наоборот, не зовёт черновики. Отказ
 различают по `LoomaError.kind`: `consent_required` (отозвали, истёк: ведите за согласием
 снова) и `insufficient_rights` (закрыто правами: покажите причину). Ключ живёт десять
 минут: долгую работу делайте до записи, а запись отдельным запросом. Подробно:
@@ -196,7 +210,7 @@ if job.status == "succeeded":
 `wait()`, `content()`, `save(path)`.
 
 ```python
-job = looma.video("MiniMax-H3", "A red fox in a snowy forest")
+job = looma.video("MiniMaxAI/MiniMax-H3", "A red fox in a snowy forest")
 job.wait().save("fox.mp4")
 ```
 

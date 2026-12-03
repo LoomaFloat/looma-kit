@@ -25,7 +25,7 @@ from urllib.parse import parse_qs
 from loomafloat import Looma, LoomaError, consent_url, person_of
 
 #: Модель каталога, поверх которой рецепт: она должна быть в каталоге площадки.
-BASE = os.environ.get("CURATOR_BASE", "Qwen3.8-Flash-Next-NVFP4")
+BASE = os.environ.get("CURATOR_BASE", "nvidia/Qwen3.8-Flash-Next-NVFP4")
 CONSOLE = os.environ.get("CURATOR_CONSOLE", "https://console.loomafloat.ru").rstrip("/")
 NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{1,62}$")
 looma = Looma()
@@ -55,8 +55,8 @@ def page(body: str) -> bytes:
 
 def consent_block() -> str:
     """Человек ещё не разрешил: объяснить и отправить за согласием."""
-    return ("<p>Сервис заводит черновик рецепта в вашем каталоге Looma Float: настройку "
-            "поверх модели. Из черновика вы потом сделаете свою модель в кабинете автора.</p>"
+    return ("<p>Сервис заводит рецепт в вашем каталоге Looma Float: настройку поверх "
+            "модели. Его можно звать по имени, а в кабинете автора задать цену и опубликовать.</p>"
             '<div class="card"><p>Для этого нужно ваше разрешение. Сервис получит право '
             "заводить черновики в вашем каталоге и ничего больше: денег, ключей и почты он "
             "не касается. Отозвать доступ можно в кабинете, раздел «Доступы сервисов».</p>"

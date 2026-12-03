@@ -22,7 +22,7 @@ from pathlib import Path
 
 from loomafloat import Looma, LoomaError, Video, client_of
 
-MODEL = os.environ.get("STUDIO_VIDEO_MODEL", "MiniMax-H3")
+MODEL = os.environ.get("STUDIO_VIDEO_MODEL", "MiniMaxAI/MiniMax-H3")
 QUALITY = os.environ.get("STUDIO_VIDEO_QUALITY", "fast")
 SECONDS = 5
 looma = Looma()
