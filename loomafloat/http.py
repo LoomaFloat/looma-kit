@@ -20,7 +20,10 @@ import urllib.error
 import urllib.request
 from typing import Dict, Optional, Tuple
 
-USER_AGENT = "loomafloat/0.1"
+from loomafloat import __version__  # noqa: E402 — номер задан до импорта модулей
+
+#: Площадка узнаёт по нему выпуск kit: старому подсказывает обновиться.
+USER_AGENT = f"loomafloat/{__version__}"
 RETRIES_429 = 3
 RETRIES_NETWORK = 3
 

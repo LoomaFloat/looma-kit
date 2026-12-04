@@ -514,6 +514,12 @@ class Looma:
             return Job(self, json.loads(content))
         return Answer(status, head, content)
 
+    def job_create(self, kind: str, body: dict) -> Job:
+        """Задание любого вида (`POST /v1/jobs`): `image`, `video`, `run`,
+        `recipe`; ответ сразу, результат потом (`Job.wait`, `Job.content`)."""
+        return Job(self, send_json("POST", self.url("/v1/jobs"), {"type": kind, "input": body},
+                                   key=self.key, timeout=120))
+
     def job(self, job_id: str) -> Job:
         """Задание по номеру: `run_…`, `cmp_…` и другие."""
         return Job(self, {"id": job_id}).refresh()

@@ -47,7 +47,7 @@ channels:
           properties:
             id: { type: string, description: "Номер проекта из ответа make_video" }
           required: [id]
-# Карточка в каталоге: `looma publish` отправит её с ценами на модерацию из релиза на prod.
+# Страница сервиса на витрине: `looma publish` отправит её с ценами на модерацию из релиза на prod.
 listing:
   title: Раскадровка
   summary: Ролик со звуком по одной фразе. Сценарий, кадры и съёмка на трёх моделях

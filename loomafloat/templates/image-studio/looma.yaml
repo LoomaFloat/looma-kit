@@ -16,7 +16,7 @@ channels:
         description: Нарисовать изображение по описанию и сохранить его в галерее студии.
         path: /api/draw
         input: { type: object, properties: { prompt: { type: string, description: Что нарисовать } }, required: [prompt] }
-# Карточка в каталоге: `looma publish` отправит её на модерацию из релиза на prod.
+# Страница сервиса на витрине: `looma publish` отправит её на модерацию из релиза на prod.
 listing:
   title: Студия изображений
   summary: Изображение по описанию словами. Любое изображение из галереи можно поправить словами

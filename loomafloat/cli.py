@@ -96,7 +96,7 @@ def cmd_login(args) -> None:
         raise Stop(f"ключ не подошёл: {exc.message}") from None
     path = config.save({"api_url": looma.base, "key": key})
     who = me.get("email") or ("администратор" if me.get("role") == "admin" else "ключ принят")
-    say(f"Готово: {who}, проект {me.get('project_id') or '—'}. Настройки — {path}")
+    say(f"Готово: {who}, проект {me.get('project_id') or '—'}. Настройки: {path}")
 
 
 def _device_login(looma: Looma, *, open_browser: bool = True) -> str:
@@ -148,7 +148,7 @@ def cmd_init(args) -> None:
         made = ops.init(target, args.template, args.name)
     except ops.OpError as exc:
         raise Stop(str(exc)) from None
-    say(f"Заготовка «{args.template}» — в {made['directory']}. Дальше:")
+    say(f"Заготовка «{args.template}» лежит в {made['directory']}. Дальше:")
     say(f"  cd {os.path.relpath(made['directory'])}")
     say("  looma dev       # у себя, с окружением платформы")
     say("  looma deploy    # релиз на staging")
@@ -159,7 +159,7 @@ def cmd_sdk(args) -> None:
     if not (root / MANIFEST).exists():
         raise Stop(f"в {root.resolve()} нет {MANIFEST}")
     files = ops.vendor(root)
-    say(f"SDK loomafloat {__version__} — в {(root / 'loomafloat').resolve()} ({len(files)} файла)")
+    say(f"SDK loomafloat {__version__} лежит в {(root / 'loomafloat').resolve()} ({len(files)} файла)")
 
 
 # ------------------------------------------------- оценка, проверка, skills
@@ -175,7 +175,7 @@ def cmd_assess(args) -> None:
         sys.stdout.write(text)
     if args.out:
         Path(args.out).write_text(text, encoding="utf-8")
-        print(f"отчёт — в {args.out}", file=sys.stderr if args.json else sys.stdout)
+        print(f"отчёт записан в {args.out}", file=sys.stderr if args.json else sys.stdout)
 
 
 def _here(root: Path) -> Path:
@@ -268,7 +268,7 @@ def cmd_models(args) -> None:
         built = f" · сборки {', '.join(builds)}" if len(builds) > 1 else ""
         say(f"{m['id']:<{width}}  {m.get('kind') or 'text':<9} {state}{context}{vector}{over}"
             + also + built + ops.model_price_text(m))
-    say("в манифест — по имени: gpu: { шаг: { model: <имя> } }")
+    say("в манифесте модель указывают по имени: gpu: { шаг: { model: <имя> } }")
 
 
 def _model_lines(entry: dict) -> list:
@@ -532,11 +532,11 @@ def _comfy_compute(looma, args) -> None:
     print(RUN_MOVED.replace("Эта команда", "Вызов графа этой командой"), file=sys.stderr)
     if args.set or args.input or getattr(args, "inputs", None):
         raise Stop("у графа ComfyUI входами служат сам граф и файлы: значения подставьте в граф, "
-                   "файлы — --file имя=путь")
+                   "файлы передайте через --file имя=путь")
     graph_file = getattr(args, "graph", None)
     if bool(graph_file) == bool(args.recipe):
-        raise Stop("что прогнать? --graph workflow_api.json (или описание.comfy.yaml), либо "
-                   "--recipe автор/рецепт-граф")
+        raise Stop("какой граф позвать? --graph workflow_api.json (или описание.comfy.yaml), "
+                   "либо --recipe автор/рецепт-граф")
     named = {}
     for item in args.file or []:
         name, sep, path = item.partition("=")
@@ -640,7 +640,7 @@ def cmd_recipe(args) -> None:
                            "--from); рецепт полей стоит на движке автора")
             if args.own and not (args.graph or args.from_):
                 raise Stop("--own у графа ComfyUI: считать на своих узлах. Модель под "
-                           "настройкой на своих узлах — своя сборка: `looma build attach "
+                           "настройкой на своих узлах нужна своя сборка: `looma build attach "
                            "<модель> <сборка> --own`")
             if args.own and not args.build:
                 raise Stop("на своих узлах граф считается на названной сборке: --build "
@@ -674,7 +674,7 @@ def cmd_recipe(args) -> None:
                     say(f"  считает сборка {made['build']}"
                         + (" на ваших узлах" if made.get("own") else ""))
                 if made.get("kind") == "graph" and not made.get("output"):
-                    say(f"  выход не назван: по имени граф зовут с описанием вызова — "
+                    say(f"  выход не назван. По имени граф зовут с описанием вызова: "
                         f"`looma comfy inspect {made['ref']} --write {made['name']}.comfy.yaml`, "
                         f"потом `looma recipe add {made['name']} --from {made['name']}.comfy.yaml`")
             else:
@@ -688,9 +688,9 @@ def cmd_recipe(args) -> None:
                 return say(json.dumps(doc, ensure_ascii=False, indent=2))
             say(f"{doc['ref']}: {ops.RECIPE_KINDS.get(doc.get('kind'), doc.get('kind'))} на "
                 f"{doc.get('on')}" + (f" ({doc['summary']})" if doc.get("summary") else ""))
-            say(f"  версия {doc.get('version')}"
-                + (f", {ops.RECIPE_STATES.get(doc.get('status'), doc.get('status'))}"
-                   if doc.get("mine") else "") + f"; {ops.recipe_where(doc)}")
+            say(f"  свежая версия {doc.get('version')}"
+                + (f", {ops.version_state(doc)}" if doc.get("mine") else "")
+                + f"; {ops.recipe_where(doc)}")
             if doc.get("based_on"):
                 say(f"  основано на {doc['based_on']['ref']}, версия {doc['based_on']['version']}")
             if (doc.get("made_by") or {}).get("app"):
@@ -728,8 +728,7 @@ def cmd_recipe(args) -> None:
                 say("    " + line)
             if len(doc.get("versions") or []) > 1:
                 say("  версии: " + ", ".join(
-                    f"{v['number']} ({ops.RECIPE_STATES.get(v['status'], v['status'])})"
-                    for v in doc["versions"]))
+                    f"{v['number']} ({ops.version_state(v)})" for v in doc["versions"]))
             return
         if action == "copy":
             made = looma.recipes.copy(full, args.name or "")
@@ -761,7 +760,7 @@ def cmd_recipe(args) -> None:
             more = {**({"summary": args.summary} if args.summary else {}),
                     **({"weights": ops.weight_ref(looma, args.weights)} if args.weights else {}),
                     **({"repo": args.repo} if args.repo else {}),
-                    # Граф ComfyUI: описание модели из файла, граф — из рецепта.
+                    # Граф ComfyUI: описание вызова из файла, граф из рецепта.
                     **({"description": ops.read_comfy_text(args.from_), "engine": "comfyui"}
                        if args.from_ else {})}
             made = ops.add_entry(looma, {"name": args.name, "recipe": full, **more})
@@ -863,8 +862,10 @@ def cmd_weights(args) -> None:
             if made.get("note"):
                 say(made["note"])
             if made.get("model"):
-                say(f"модель на этих весах уже есть: {made['model']}, зовите её; новый коммит "
-                    "она подхватит сама" if made.get("new_version") else
+                say(f"модель на этих весах уже есть: {made['model']}, зовите её; на новый коммит "
+                    "её переводит владелец модели (у модели площадки администратор): `looma "
+                    f"model set {made['model']} --weights-version latest`"
+                    if made.get("new_version") else
                     f"модель на этих весах уже есть: {made['model']}, зовите её")
             elif made.get("whole"):
                 say(f"модель: `looma model add --weights {made['ref']}` (имя модели будет адресом "
@@ -908,7 +909,7 @@ def cmd_weights(args) -> None:
 
 #: Подсказка `looma comfy weights`: команда осталась обёрткой над записями весов.
 WEIGHTS_HINT = ("веса графов ComfyUI это записи весов каталога: `looma weights` (список, add с "
-                "--folder, rm), в описании модели {entry: автор/веса, file}")
+                "--folder, rm), в описании вызова рецепта-графа {entry: автор/веса, file}")
 
 
 def _comfy_weights(looma, args) -> None:
@@ -936,7 +937,7 @@ def _comfy_weights(looma, args) -> None:
             say(f"{made['name']} {verb}: {made['folder']}, коммит {made['revision'][:8]}, "
                 f"{ops.size_text(made.get('size'))}. В графе: {made['name']!r}")
             if made.get("entry"):
-                say(f"запись весов: {made['entry']}; в описании модели "
+                say(f"запись весов: {made['entry']}; в описании вызова рецепта-графа "
                     f"{{entry: {made['entry'].split('@')[0]}, file: {made['file']}}}")
             say(WEIGHTS_HINT)
             return
@@ -1157,17 +1158,16 @@ def cmd_build(args) -> None:
                     f"`looma call {model['id']} --build <сборка>` или build: в шаге gpu:")
                 return
             rows = looma.builds.list()
-            # Свой код (движки и расширения), который ещё не стал сборкой:
-            # на ревью, отклонённый — один список вместо двух.
-            code = [layer for layer in looma.engines.mine().get("layers") or []
-                    if not any(v.get("status") == "approved" for v in layer.get("versions") or [])]
             if args.json:
-                return say(json.dumps({"builds": rows, "code": code}, ensure_ascii=False,
-                                      indent=2))
+                # Форма ответа прежняя: список сборок.
+                return say(json.dumps(rows, ensure_ascii=False, indent=2))
             for row in rows:
                 say(ops.build_line(row))
+            # Весь свой код: движки и расширения с версиями, ревью, ходом сборки
+            # образа и начислениями (один список вместо прежних двух).
+            code = looma.engines.mine().get("layers") or []
             if code:
-                say("свой код, ещё не сборка:")
+                say("свой код (движки и расширения):")
                 for layer in code:
                     for line in ops.layer_lines(layer):
                         say("  " + line)
@@ -1259,7 +1259,8 @@ def cmd_model(args) -> None:
         if action == "list":
             doc = looma.entries.mine()
             if not doc["services"]:
-                say("своих моделей нет: `looma model add <имя> --repo владелец/модель`")
+                say("своих моделей нет: `looma model add --repo владелец/модель` (модель "
+                    "зовётся адресом весов)")
                 return
             width = max(len(e["label"]) for e in doc["services"])
             for entry in doc["services"]:
@@ -1521,10 +1522,20 @@ def cmd_call(args) -> None:
     # Закреплённая сборка модели (шаг 5): ответит только она.
     pin = {"build": args.build} if getattr(args, "build", None) else {}
     if args.image is None and args.video is None and args.path is None \
-            and args.data is None and not args.data_file and not args.wait_not:
+            and args.data is None and not args.data_file:
         # Без флагов: род модели из каталога. Рецепт-граф делает изображение,
         # видео или отвечает своим API, а не чатом.
         kind = _kind_of(looma, model)
+        if kind in ("image", "video") and args.wait_not:
+            # `--async` у изображения или видео: задание, ответ потом
+            # (`looma job <номер> --out файл`).
+            body = {"model": model, "prompt": args.text or "",
+                    **({"input": fields} if fields else {}), **pin}
+            job = looma.job_create(kind, body)
+            for line in ops.job_lines(job.doc):
+                say(line)
+            say(f"дождаться и забрать: `looma job {job.id} --wait --out результат`")
+            return
         if kind == "image":
             args.image = args.text or ""
         elif kind == "video":
@@ -1684,7 +1695,7 @@ def cmd_deploy(args) -> None:
     if result.get("promoted"):
         say(f"и переведён на prod: {result.get('prod_url') or '—'}")
     else:
-        say("на prod — `looma promote`")
+        say("на prod: `looma promote`")
 
 
 def _stop_on_signals() -> dict:
@@ -1760,7 +1771,7 @@ def cmd_status(args) -> None:
     app = _looma(args).apps.get(name)
     tls = app.get("tls") or {}
     say(f"{app['name']} ({app['id']}) · адрес {app.get('slug')} · сертификат: {tls.get('state', '—')}"
-        + (f" — {tls.get('error')}" if tls.get("error") else ""))
+        + (f" ({tls.get('error')})" if tls.get("error") else ""))
     for env in app.get("environments") or []:
         say(f"\n{env['environment']}: релиз {env.get('release') or '—'} · {env['state']} · "
             f"{env.get('url') or ''}")
@@ -1790,7 +1801,7 @@ def _default_process(looma: Looma, name: str, environment: str) -> str:
     names = [p["process"] for p in rows]
     if not names:
         raise Stop(f"на {environment} у {name} нет запущенных процессов "
-                   "(веб мог заснуть — откройте адрес, он проснётся)")
+                   "(веб мог заснуть: откройте адрес, он проснётся)")
     return "web" if "web" in names else names[0]
 
 
@@ -1822,20 +1833,20 @@ def cmd_logs(args) -> None:
 def cmd_promote(args) -> None:
     name = _app_name(args)
     app = _looma(args).apps.promote(name, args.release)
-    say(f"prod — релиз {app['prod_release']}: {(app.get('urls') or {}).get('prod') or ''}")
+    say(f"на prod релиз {app['prod_release']}: {(app.get('urls') or {}).get('prod') or ''}")
 
 
 def cmd_rollback(args) -> None:
     name = _app_name(args)
     app = _looma(args).apps.rollback(name, args.env)
     field = "prod_release" if args.env == "prod" else "staging_release"
-    say(f"{args.env} — снова релиз {app[field]}")
+    say(f"на {args.env} снова релиз {app[field]}")
 
 
 def cmd_stop(args) -> None:
     name = _app_name(args)
     _looma(args).apps.stop(name, args.env)
-    say(f"{name}: {args.env or 'оба окружения'} остановлены; запустить — "
+    say(f"{name}: {args.env or 'оба окружения'} остановлены; запустить: "
         "`looma promote` или `looma deploy`")
 
 
@@ -1845,7 +1856,7 @@ def cmd_restart(args) -> None:
         rows = _looma(args).apps.restart(name, args.process, args.env)
     except LoomaError as exc:
         if exc.status == 404 and args.process == "web":
-            say(f"web на {args.env} спит — проснётся первым запросом, уже с новыми секретами")
+            say(f"web на {args.env} спит и проснётся первым запросом, уже с новыми секретами")
             return
         raise
     for p in rows:
@@ -1892,7 +1903,7 @@ def _show_listing(doc: dict) -> None:
     state = ops.listing_state(doc)
     line = f"{state['app']}: {ops.STATES.get(state['state'], state['state'])}"
     if state["in_catalog"]:
-        line += f", версия {state['live_version']}" + (f" — {state['url']}" if state["url"] else "")
+        line += f", версия {state['live_version']}" + (f": {state['url']}" if state["url"] else "")
     if state["reason"]:
         line += f" ({state['reason']})"
     say(line)
@@ -1900,7 +1911,7 @@ def _show_listing(doc: dict) -> None:
         say(f"  на модерации: версия {state['pending']}")
     last = state.get("last_decision")
     if last and last["status"] == "rejected":
-        say(f"  версия {last['version']} — отказ: {last['reason']}")
+        say(f"  отказ по версии {last['version']}: {last['reason']}")
 
 
 def cmd_stats(args) -> None:
@@ -1926,13 +1937,13 @@ def cmd_listing(args) -> None:
 def cmd_unpublish(args) -> None:
     looma = _looma(args)
     _show_listing(looma.apps.unpublish(_app_name(args)))
-    say("вернуть — `looma publish` (снова через модерацию)")
+    say("вернуть: `looma publish` (снова через модерацию)")
 
 
 def cmd_destroy(args) -> None:
     name = _app_name(args)
     if not args.yes:
-        raise Stop(f"удаление {name} необратимо — база, бакет и релизы уйдут вместе с ним; "
+        raise Stop(f"удаление {name} необратимо: база, бакет и релизы уйдут вместе с ним; "
                    "повторите с --yes")
     _looma(args).apps.delete(name)
     say(f"сервис {name} удалён")
@@ -1951,7 +1962,7 @@ Cursor (~/.cursor/mcp.json), Claude Code (.mcp.json проекта):
   {"mcpServers": {"looma": {"command": "looma", "args": ["mcp"]}}}
 VS Code (.vscode/mcp.json):
   {"servers": {"looma": {"type": "stdio", "command": "looma", "args": ["mcp"]}}}
-Ключ — тот же, что у CLI: сначала `looma login` (или LOOMA_API_KEY в env сервера).
+Ключ тот же, что у CLI: сначала `looma login` (или LOOMA_API_KEY в env сервера).
 Skills для агента: `looma skill install --agent <claude|cursor|codex|copilot|gemini|agents>`."""
 
 
@@ -1961,7 +1972,7 @@ def cmd_mcp(args) -> None:
         return
     if args.install_skill:
         for path in ops.install_skills("claude"):
-            say(f"skill — в {path}")
+            say(f"skill поставлен в {path}")
         say("Claude Code подхватит skills в новой сессии")
         return
     from loomafloat import mcp
@@ -1980,39 +1991,39 @@ def parser() -> argparse.ArgumentParser:
         p = sub.add_parser(name, help=help_text, description=help_text)
         p.set_defaults(handler=handler)
         if app:
-            p.add_argument("--app", help="сервис (по умолчанию — из looma.yaml)")
+            p.add_argument("--app", help="сервис (по умолчанию из looma.yaml)")
         return p
 
     p = command("login", cmd_login, "войти: через браузер или ключом проекта")
-    p.add_argument("--key", help="ключ проекта (для CI; без него — вход через браузер)")
+    p.add_argument("--key", help="ключ проекта (для CI; без него вход через браузер)")
     p.add_argument("--paste", action="store_true", help="вставить ключ вручную")
     p.add_argument("--no-browser", action="store_true", help="не открывать браузер самим")
     command("logout", cmd_logout, "забыть ключ")
     command("whoami", cmd_whoami, "кто я и в каком проекте")
 
     p = command("init", cmd_init, "заготовка сервиса из шаблона")
-    p.add_argument("dir", nargs="?", help="папка (по умолчанию — имя шаблона)")
+    p.add_argument("dir", nargs="?", help="папка (по умолчанию имя шаблона)")
     p.add_argument("--template", "-t", default="hello",
                    help="шаблон: hello, assistant, image-studio, video-studio")
-    p.add_argument("--name", help="имя сервиса (по умолчанию — имя папки)")
+    p.add_argument("--name", help="имя сервиса (по умолчанию имя папки)")
 
     p = command("sdk", cmd_sdk, "положить в проект свежую копию SDK (папка loomafloat/)")
-    p.add_argument("dir", nargs="?", default=".", help="папка с looma.yaml (по умолчанию — текущая)")
+    p.add_argument("dir", nargs="?", default=".", help="папка с looma.yaml (по умолчанию текущая)")
 
-    p = command("dev", cmd_dev, "запустить у себя: база и бакет в Docker, модели — dev-токеном")
+    p = command("dev", cmd_dev, "запустить у себя: база и бакет в Docker, модели зовутся dev-токеном")
     p.add_argument("action", nargs="?", choices=("up", "run", "env", "down"), default="up",
-                   help="up — запустить (по умолчанию), run — процесс один раз, "
-                        "env — переменные, down — остановить базу и бакет")
+                   help="up: запустить (по умолчанию); run: процесс один раз; "
+                        "env: переменные; down: остановить базу и бакет")
     p.add_argument("process", nargs="?", help="процесс для run и env")
-    p.add_argument("--dir", default=".", help="папка с looma.yaml (по умолчанию — текущая)")
+    p.add_argument("--dir", default=".", help="папка с looma.yaml (по умолчанию текущая)")
     p.add_argument("--docker", action="store_true",
-                   help="процессы — в образе, собранном как на платформе")
+                   help="процессы в образе, собранном как на платформе")
     p.add_argument("--no-data", action="store_true", help="без базы и бакета (без Docker)")
     p.add_argument("--only", help="какие процессы запустить, через запятую")
     p.add_argument("--wipe", action="store_true", help="down: удалить базу и бакет с данными")
 
     p = command("assess", cmd_assess, "оценить проект: подойдёт ли площадке и что переделать")
-    p.add_argument("dir", nargs="?", default=".", help="папка проекта (по умолчанию — текущая)")
+    p.add_argument("dir", nargs="?", default=".", help="папка проекта (по умолчанию текущая)")
     p.add_argument("--json", action="store_true", help="отчёт в JSON")
     p.add_argument("--out", help="сохранить отчёт в файл (Markdown)")
 
@@ -2026,18 +2037,18 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="ответ целиком, JSON")
 
     p = command("validate", cmd_validate, "проверить looma.yaml и проект без релиза")
-    p.add_argument("dir", nargs="?", default=".", help="папка с looma.yaml (по умолчанию — текущая)")
+    p.add_argument("dir", nargs="?", default=".", help="папка с looma.yaml (по умолчанию текущая)")
 
     p = command("models", cmd_models, "модели каталога: имя, тип, отвечает или спит; с "
-                                      "запросом — найти модель по имени или адресу весов")
+                                      "запросом ищет модель по имени или адресу весов")
     p.add_argument("query", nargs="?", default="",
                    help="имя модели, прежнее имя или адрес весов HuggingFace (Qwen/Qwen3-8B)")
 
     p = command("hf", cmd_hf, "аккаунты HuggingFace: подтвердить, что веса ваши, входом "
                               "через HuggingFace")
     p.add_argument("action", nargs="?", default="list", choices=("list", "login", "forget"),
-                   help="list — подтверждённые аккаунты; login — подтвердить в браузере "
-                        "(нужен вход в кабинет); forget — снять подтверждение")
+                   help="list: подтверждённые аккаунты; login: подтвердить в браузере "
+                        "(нужен вход в кабинет); forget: снять подтверждение")
     p.add_argument("name", nargs="?", help="forget: аккаунт или организация HuggingFace")
 
     p = command("build", cmd_build, "сборки: движок с расширениями, на каких картах работает; "
@@ -2071,11 +2082,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("action", nargs="?", default="list",
                    choices=("list", "add", "check", "show", "set", "logs", "publish",
                             "unpublish", "delete", "name", "adapters"),
-                   help="list — свои модели (по умолчанию); add — добавить; check — проверить "
-                        "веса без запуска; show — подробно; set — описание, цена, "
-                        "реплики; logs — лог реплик; publish и unpublish — публикация; "
-                        "delete — удалить; name — имя автора; adapters — адаптеры LoRA проекта")
-    p.add_argument("name", nargs="?", help="имя модели (у name — имя автора)")
+                   help="list: свои модели (по умолчанию); add: добавить; check: проверить "
+                        "веса без запуска; show: подробно; set: описание, цена, "
+                        "реплики; logs: лог реплик; publish и unpublish: публикация; "
+                        "delete: удалить; name: имя автора; adapters: адаптеры LoRA проекта")
+    p.add_argument("name", nargs="?", help="имя модели (у name это имя автора)")
     p.add_argument("--repo", help="add, check: репозиторий весов на HuggingFace (запись весов "
                                   "заведётся сама и закрепит коммит)")
     p.add_argument("--weights", metavar="автор/веса",
@@ -2236,12 +2247,12 @@ def parser() -> argparse.ArgumentParser:
     p = command("comfy", cmd_comfy, "граф ComfyUI: разбор, вызовы черновиков, веса, редактор")
     p.add_argument("action", choices=("inspect", "sets", "run", "runs", "cancel", "weights",
                                       "editor"),
-                   help="inspect — какие узлы, выход, веса и входы у графа, какие наборы узлов "
-                        "он берёт, что поправить; sets — наборы узлов площадки; run — прежняя "
+                   help="inspect: какие узлы, выход, веса и входы у графа, какие наборы узлов "
+                        "он берёт, что поправить; sets: наборы узлов площадки; run: прежняя "
                         "команда, уйдёт в следующем выпуске (вместо неё `looma recipe try`); "
-                        "runs — свои вызовы черновиков графов (с номером — один подробно); "
-                        "cancel — снять вызов; weights — веса "
-                        "редактора: список, add, rm; editor — открыть редактор ComfyUI "
+                        "runs: свои вызовы черновиков графов (с номером: один подробно); "
+                        "cancel: снять вызов; weights: веса "
+                        "редактора (список, add, rm); editor: открыть редактор ComfyUI "
                         "площадки в браузере")
     p.add_argument("graph", nargs="?",
                    help="inspect, run: граф в API-формате (в ComfyUI: Workflow → Export (API)) "
@@ -2255,7 +2266,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--folder", metavar="папка",
                    help="weights add: папка ComfyUI (checkpoints, loras, vae…) или набора узлов")
     p.add_argument("--revision", metavar="коммит",
-                   help="weights add: коммит HuggingFace; без него — последний")
+                   help="weights add: коммит HuggingFace; без него последний")
     p.add_argument("--write", metavar="файл.comfy.yaml",
                    help="inspect: записать черновик описания графа (не перезаписывает файл)")
     p.add_argument("--weights", metavar="описание.comfy.yaml",
@@ -2274,13 +2285,13 @@ def parser() -> argparse.ArgumentParser:
                                       "ревью для сети, открыть авторам")
     p.add_argument("action", nargs="?", default="list",
                    choices=("list", "try", "submit", "show", "open", "close", "code"),
-                   help="list — свои движки (по умолчанию); try — версия из папки на свои узлы, "
-                        "без ревью; submit — подать версию из папки на ревью; show — подробно; "
-                        "open — открыть другим авторам; close — закрыть; code — код "
+                   help="list: свои движки (по умолчанию); try: версия из папки на свои узлы, "
+                        "без ревью; submit: подать версию из папки на ревью; show: подробно; "
+                        "open: открыть другим авторам; close: закрыть; code: код "
                         "одобренной версии любого движка (автор/движок)")
     p.add_argument("name", nargs="?",
-                   help="имя движка или расширения; у try и submit — папка с "
-                        "looma-engine.yaml (по умолчанию текущая); у code — автор/движок")
+                   help="имя движка или расширения; у try и submit это папка с "
+                        "looma-engine.yaml (по умолчанию текущая); у code это автор/движок")
     p.add_argument("--own", action="store_true",
                    help="submit: версия без ревью, только на свои узлы (как try)")
     p.add_argument("--origin", help="submit из папки: ссылка на код, если он где-то "
@@ -2302,9 +2313,9 @@ def parser() -> argparse.ArgumentParser:
     p = command("node", cmd_node, "свои узлы: машины с видеокартой, подключённые к площадке")
     p.add_argument("action", nargs="?", default="list",
                    choices=("list", "connect", "show", "rename", "disconnect", "forget"),
-                   help="list — свои узлы (по умолчанию); connect — ключ и команда для новой "
-                        "машины; show — подробно; rename — подпись; disconnect — отключить и "
-                        "отозвать ключ; forget — убрать из списка узел не на связи")
+                   help="list: свои узлы (по умолчанию); connect: ключ и команда для новой "
+                        "машины; show: подробно; rename: подпись; disconnect: отключить и "
+                        "отозвать ключ; forget: убрать из списка узел не на связи")
     p.add_argument("name", nargs="?", help="узел (имя или подпись)")
     p.add_argument("--label", help="connect, rename: подпись узла")
     p.add_argument("--yes", action="store_true", help="disconnect: подтвердить")
@@ -2353,18 +2364,18 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--env", choices=ENVIRONMENTS, default="staging")
     p.add_argument("--path", default="/", help="путь на сайте сервиса")
     p.add_argument("--public", action="store_true",
-                   help="по публичному адресу, как гость (иначе — через API владельца)")
+                   help="по публичному адресу, как гость (иначе через API владельца)")
 
     p = command("skill", cmd_skill, "skills Looma Float для ИИ-агентов")
     p.add_argument("action", nargs="?", choices=("install", "path"), default="install",
-                   help="install — поставить (по умолчанию), path — где лежат")
+                   help="install: поставить (по умолчанию); path: где лежат")
     p.add_argument("--agent", action="append", choices=tuple(ops.SKILL_DIRS),
                    help="для какого агента (можно несколько раз; по умолчанию claude)")
     p.add_argument("--project", nargs="?", const=".",
                    help="в проект (папку) вместо домашнего каталога")
 
     p = command("deploy", cmd_deploy, "собрать релиз и поставить на staging", app=True)
-    p.add_argument("dir", nargs="?", help="папка с looma.yaml (по умолчанию — текущая)")
+    p.add_argument("dir", nargs="?", help="папка с looma.yaml (по умолчанию текущая)")
     p.add_argument("--promote", action="store_true", help="и сразу на prod")
     p.add_argument("--no-wait", action="store_true", help="не ждать, пока релиз соберётся")
 
@@ -2379,13 +2390,13 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--tail", type=int, default=200)
     p.add_argument("-f", "--follow", action="store_true", help="следить")
 
-    p = command("promote", cmd_promote, "релиз staging (или --release) — на prod", app=True)
+    p = command("promote", cmd_promote, "перевести релиз staging (или --release) на prod", app=True)
     p.add_argument("--release", type=int)
-    p = command("rollback", cmd_rollback, "окружение — на прошлый релиз", app=True)
+    p = command("rollback", cmd_rollback, "вернуть окружение на прошлый релиз", app=True)
     p.add_argument("--env", choices=ENVIRONMENTS, default="prod")
     p = command("stop", cmd_stop, "остановить окружение (или оба)", app=True)
     p.add_argument("--env", choices=ENVIRONMENTS)
-    p = command("restart", cmd_restart, "перезапустить процесс; cron — запустить сейчас",
+    p = command("restart", cmd_restart, "перезапустить процесс; cron: запустить сейчас",
                 app=True)
     p.add_argument("process")
     p.add_argument("--env", choices=ENVIRONMENTS, default="prod")

@@ -880,8 +880,17 @@ PRESET_MOVED = ("настройка поверх модели теперь ре�
                 "`looma recipe publish`")
 #: Рецепт по имени (`автор/рецепт[@версия]`), а не файл: граф берётся с площадки.
 RECIPE_REF = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}/[A-Za-z0-9][A-Za-z0-9._-]{1,62}(@\d+)?$")
-RECIPE_STATES = {"draft": "черновик", "pending": "на проверке", "approved": "проверен",
-                 "rejected": "отклонён"}
+RECIPE_STATES = {"draft": "сохранена", "pending": "на проверке", "approved": "одобрена",
+                 "rejected": "отклонена"}
+
+
+def version_state(item: dict) -> str:
+    """Состояние версии рецепта по таблице справки: проба, сохранённая, на
+    проверке, одобренная (отклонённая)."""
+    status = item.get("status")
+    if status == "draft" and item.get("saved") is False:
+        return "проба"
+    return RECIPE_STATES.get(status, status or "")
 
 
 def recipe_ref(looma, ref: str) -> str:
@@ -986,6 +995,10 @@ def build_line(row: dict) -> str:
                      + " + " + ", ".join(row.get("extensions") or []))
     elif not row.get("platform"):
         parts.append("движок автора")
+    elif row.get("extensions"):
+        parts.append("наборы узлов: " + ", ".join(row["extensions"]))
+    if row.get("cancelled"):
+        parts.append(f"отменена администратором: {row['cancelled']}")
     if row.get("cards"):
         parts.append(f"карты: {row['cards']}")
     if any((row.get("surcharge") or {}).values()):
@@ -1011,6 +1024,10 @@ def build_lines(row: dict) -> list:
         lines.append(f"  расширения: {', '.join(row.get('extensions') or [])}")
     elif row.get("version"):
         lines.append(f"  версия движка: {row['version']}")
+    elif row.get("extensions"):
+        lines.append(f"  наборы узлов: {', '.join(row['extensions'])}")
+    if row.get("cancelled"):
+        lines.append(f"  отменена администратором: {row['cancelled']}")
     lines.append(f"  карты: {row.get('cards') or 'автор не указал'}")
     lines.append(f"  {build_surcharge(row.get('surcharge') or {})}")
     models = row.get("models") or []
@@ -1061,8 +1078,12 @@ def recipe_lines(doc: dict) -> list:
         based = f", основано на {item['based_on']['ref']}" if item.get("based_on") else ""
         callable_ = (item.get("call") or {}).get("callable")
         models = "" if callable_ else "  " + (", ".join(item.get("models") or []) or "моделей нет")
+        live = (item.get("call") or {}).get("live_version")
+        answer = f"по имени отвечает {live}, свежая {item.get('version')} " \
+            f"({version_state(item)})" if callable_ and live and live != item.get("version") \
+            else f"версия {item.get('version')} ({version_state(item)})"
         lines.append(f"  {item['ref']}  {RECIPE_KINDS.get(item.get('kind'), item.get('kind'))} "
-                     f"на {item.get('on')}  версия {item.get('version')}  {recipe_call(item)}; "
+                     f"на {item.get('on')}  {answer}  {recipe_call(item)}; "
                      f"{recipe_where(item)}{based}{made_text(item)}{models}"
                      + (f"  «{item['summary']}»" if item.get("summary") else ""))
     lines.append("открытые рецепты авторов: " + (str(len(opened)) if opened else "пока нет"))
@@ -1114,13 +1135,21 @@ def weight_records_lines(doc: dict) -> list:
             lines.append(f"  {item['name']}  обучен на {item.get('base_model')}  "
                          f"{size_text(item.get('bytes'))}")
     if mine or opened:
-        lines.append("модель из записи: `looma model add <имя> --weights автор/веса`")
+        lines.append("модель из записи: `looma model add --weights автор/веса` (модель зовётся "
+                     "адресом весов)")
     return lines
 
 
 def size_text(size) -> str:
+    """Размер словами: байты, КБ, МБ или ГиБ (мелкий файл не «0 КБ»)."""
     size = int(size or 0)
-    return f"{size / 2 ** 30:.1f} ГиБ" if size >= 2 ** 30 else f"{max(1, size // 2 ** 20)} МБ"
+    if size >= 2 ** 30:
+        return f"{size / 2 ** 30:.1f} ГиБ"
+    if size >= 2 ** 20:
+        return f"{size // 2 ** 20} МБ"
+    if size >= 1024:
+        return f"{size // 1024} КБ"
+    return f"{size} байт"
 
 
 def weights_lines(doc: dict) -> list:
@@ -1157,7 +1186,7 @@ def run_lines(doc: dict) -> list:
     for item in doc.get("outputs") or []:
         where = "просмотр" if item.get("type") == "temp" else "результат"
         lines.append(f"  файл {item['index']}: узел {item.get('node')}, {item.get('filename')} "
-                     f"({where}, {int(item.get('bytes') or 0) // 1024} КБ)")
+                     f"({where}, {size_text(int(item.get('bytes') or 0))})")
     for node, values in (doc.get("ui") or {}).items():
         for key, value in values.items():
             lines.append(f"  узел {node}, {key}: {json.dumps(value, ensure_ascii=False)[:300]}")
@@ -1344,7 +1373,7 @@ def job_lines(doc: dict) -> list:
     out = [line]
     detail = doc.get("detail") or {}
     if detail.get("engine"):
-        out.append(f"  на движке {detail['engine']}"
+        out.append(f"  на сборке {detail['engine']}"
                    + (f", версия {detail['engine_version']}" if detail.get("engine_version")
                       else "")
                    + (f", рецепт {detail['recipe_ref']}" if detail.get("recipe_ref") else ""))
@@ -1373,7 +1402,7 @@ def job_lines(doc: dict) -> list:
         where = f"узел {item['node']}, " if item.get("node") else ""
         kind = " (просмотр)" if item.get("type") == "temp" else ""
         out.append(f"  файл {item['index']}: {where}{item.get('filename')}{kind}, "
-                   f"{int(item.get('bytes') or 0) // 1024} КБ")
+                   f"{size_text(int(item.get('bytes') or 0))}")
     return out
 
 

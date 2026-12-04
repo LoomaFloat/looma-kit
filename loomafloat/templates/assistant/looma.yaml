@@ -24,7 +24,7 @@ channels:
         input: { type: object, properties: { question: { type: string } }, required: [question] }
 # Необязательные секреты: ASSISTANT_SYSTEM задаёт характер ассистента, ASSISTANT_MODEL модель.
 secrets: [ASSISTANT_SYSTEM, ASSISTANT_MODEL]
-# Карточка в каталоге: `looma publish` отправит её с ценами на модерацию из релиза на prod.
+# Страница сервиса на витрине: `looma publish` отправит её с ценами на модерацию из релиза на prod.
 listing:
   title: Ассистент
   summary: Чат с большой моделью, ответ печатается по мере генерации

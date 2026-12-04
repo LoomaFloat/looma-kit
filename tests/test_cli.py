@@ -106,7 +106,7 @@ def test_init_deploy_promote_rollback(api, capsys, tmp_path, monkeypatch):
     code, out, _ = run(capsys, "status")
     assert "prod: релиз 2 · ok" in out and "staging: релиз 2" in out and "web#0" in out
     code, out, _ = run(capsys, "rollback")
-    assert code == 0 and "prod — снова релиз 1" in out
+    assert code == 0 and "на prod снова релиз 1" in out
     code, _out, err = run(capsys, "rollback")
     assert code == 1 and "откатывать некуда" in err
     code, out, _ = run(capsys, "releases")
@@ -312,11 +312,11 @@ def test_publish_listing_and_unpublish(api, capsys, tmp_path, monkeypatch):
     listing["versions"][0].update(status="rejected", reason="иконка не видна")
     listing["pending"] = None
     code, out, _ = run(capsys, "listing")
-    assert code == 0 and "версия 1 — отказ: иконка не видна" in out
+    assert code == 0 and "отказ по версии 1: иконка не видна" in out
     listing["versions"][0].update(status="approved", reason="")
     listing.update(live_version=1, url="https://market.example.ru/app/bot")
     code, out, _ = run(capsys, "listing")
-    assert "в каталоге, версия 1 — https://market.example.ru/app/bot" in out
+    assert "в каталоге, версия 1: https://market.example.ru/app/bot" in out
     code, out, _ = run(capsys, "unpublish")
     assert code == 0 and "снята автором" in out and "looma publish" in out
 
@@ -1012,7 +1012,7 @@ def test_weights_records_and_a_model_from_one(api, capsys):
     state.models_on = {"anna/qwen-legal": "anna/qwen-legal"}
     code, out, _err = run(capsys, "weights", "add", "anna/qwen-legal", "--revision", "e" * 40)
     assert "версия 2" in out and "коммит eeeeeeee" in out
-    assert "модель на этих весах уже есть: anna/qwen-legal" in out and "подхватит сама" in out
+    assert "модель на этих весах уже есть: anna/qwen-legal" in out and "переводит владелец модели" in out
     code, _out, err = run(capsys, "weights", "add", "anna/style/lora.safetensors")
     assert code == 1 and "имя автора" in err, "своя запись файла — с именем автора"
     state.handle = "anna"
@@ -1059,7 +1059,7 @@ def test_recipes_versions_copy_and_a_model(api, capsys, tmp_path):
                           "--preset", str(preset))
     assert "версия 2" in out
     code, out, _err = run(capsys, "recipe")
-    assert "anna/loud  настройка на chat-model  версия 2  зовёте только вы" in out
+    assert "anna/loud  настройка на chat-model  версия 2 (сохранена)  зовёте только вы" in out
     assert "открытые рецепты авторов: 1" in out and "bob/tone" in out
     code, out, _err = run(capsys, "recipe", "copy", "bob/tone", "--name", "tone")
     assert code == 0 and "anna/tone: копия bob/tone" in out
@@ -1123,7 +1123,7 @@ def test_run_takes_the_recipe_in_the_request(api, capsys, tmp_path, monkeypatch)
     sent = state.computes["cmp_1"]["body"]
     assert sent == {"engine": "bob/echo", "recipe": {"tone": "loud", "repeat": 2},
                     "inputs": {"text": "привет"}}
-    assert "на движке bob/echo, версия 2" in out
+    assert "на сборке bob/echo, версия 2" in out
     assert json.loads(out_file.read_text(encoding="utf-8")) == {"output": "ПРИВЕТ"}
     assert "looma model add <имя> --engine bob/echo --set tone=loud --set repeat=2" in out
     code, out, _err = run(capsys, "run", "bob/echo", "--recipe", "bob/tone", "--no-wait")

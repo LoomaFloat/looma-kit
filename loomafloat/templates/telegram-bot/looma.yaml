@@ -11,7 +11,7 @@ gpu:
 # Токен от @BotFather: looma secrets set TELEGRAM_BOT_TOKEN=123:ABC…
 secrets: [TELEGRAM_BOT_TOKEN]
 # Обновления бота идут через площадку: она называет отправителя (X-Looma-Client).
-# bot даёт ссылку t.me на карточке в каталоге, впишите своего.
+# bot даёт ссылку t.me на странице сервиса на витрине, впишите своего.
 channels:
   telegram: { webhook: /telegram }
 # События для учёта по клиентам: готовое изображение и готовый ролик.
@@ -19,7 +19,7 @@ channels:
 events:
   - { name: picture, title: Изображение }
   - { name: video, title: Ролик }
-# Карточка в каталоге: `looma publish` отправит её с ценами на модерацию из релиза на prod.
+# Страница сервиса на витрине: `looma publish` отправит её с ценами на модерацию из релиза на prod.
 listing:
   title: Бот-художник
   summary: Telegram-бот рисует по описанию, правит фото по подписи и снимает ролики

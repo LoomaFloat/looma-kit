@@ -9,7 +9,9 @@
 (`LOOMA_APP_TOKEN`, `LOOMA_API_URL`); на машине автора — `looma login`.
 """
 
-__version__ = "0.6.0"
+#: Настоящий номер выпуска: по нему площадка и skills узнают старый kit
+#: (решение владельца 04.12.2026). Поднимается с каждым выпуском.
+__version__ = "0.10.0"
 
 from loomafloat.client import (Answer, Apps, Job, Looma, Video, client_of, consent_url,  # noqa: E402
                                person_of, rights_of)

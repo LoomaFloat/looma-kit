@@ -30,7 +30,7 @@ Float уникальны, а имена примеров заняты их се�
 looma sdk && looma dev    # у себя: http://127.0.0.1:8080
 looma deploy              # релиз на staging
 looma promote             # релиз на prod
-looma publish             # карточка и цены уходят на модерацию
+looma publish             # страница сервиса и цены уходят на модерацию
 ```
 
 Копии SDK (`loomafloat/`) в примерах нет. `looma deploy` кладёт её в проект сам, если
