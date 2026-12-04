@@ -412,6 +412,14 @@ def make_handler(state: State):
                                             "build": doc["build"]})
                 if rest == "detach" and method == "POST":
                     doc = json.loads(body)
+                    if doc.get("id") is None:
+                        # По имени модели и сборки: так отцепляет тот, кто присоединил
+                        # сборку к модели площадки.
+                        attached = getattr(state, "attached_by_me", {})
+                        row = attached.get((doc.get("model"), doc.get("build")))
+                        if row is None:
+                            return self._error(404, f"сборки {doc.get('build')} у вас нет")
+                        doc = {"id": row}
                     state.detached = getattr(state, "detached", []) + [doc["id"]]
                     return self._send(200, {"id": doc["id"], "removed": True})
                 if rest not in builds:
@@ -656,7 +664,7 @@ def make_handler(state: State):
                                             "data": [_public(a) for a in state.apps.values()]})
                 doc = json.loads(body)
                 if state.app(doc["name"]):
-                    return self._error(409, f"приложение {doc['name']} уже есть")
+                    return self._error(409, f"сервис {doc['name']} уже есть")
                 app = {"id": f"app-{len(state.apps) + 1}", "object": "app", "name": doc["name"],
                        "slug": doc["name"], "project_id": 7, "staging_release": None,
                        "prod_release": None, "created_at": int(time.time()), "releases": [],
@@ -665,7 +673,7 @@ def make_handler(state: State):
                 return self._send(201, _public(app))
             app = state.app(name)
             if app is None:
-                return self._error(404, f"приложения {name} нет")
+                return self._error(404, f"сервиса {name} нет")
             if rest == "" and method == "GET":
                 return self._send(200, _public(app) | {"environments": self._envs(app),
                                                        "deploys": app["history"]})
@@ -733,7 +741,7 @@ def make_handler(state: State):
                 rows = [p for p in self._procs(app) if p["environment"] == env
                         and p["process"] == found.group(1)]
                 if not rows:
-                    return self._error(404, f"у приложения {app['name']} на {env} нет "
+                    return self._error(404, f"у сервиса {app['name']} на {env} нет "
                                             f"запущенного процесса {found.group(1)}")
                 return self._send(200, {"object": "list", "data": rows})
             if rest == "secrets" and method == "PUT":

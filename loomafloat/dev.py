@@ -78,7 +78,7 @@ def session(looma: Looma, root: Path, *, say: Say) -> dict:
         raise DevError(f"в {MANIFEST} нет строки `name: …`")
     if looma.apps.find(name) is None:
         looma.apps.create(name)
-        say(f"заведён сервис {name} (релизов пока нет — `looma deploy`)")
+        say(f"заведён сервис {name}: релизов пока нет, первый выпускает `looma deploy`")
     found = looma.apps.dev(name, path.read_text(encoding="utf-8"))
     found["root"] = str(root)
     return found
@@ -109,7 +109,7 @@ def secrets_of(root: Path, wanted: List[str], *, say: Say) -> Dict[str, str]:
               if k not in RESERVED and not k.startswith(("LOOMA_", "AWS_", "S3_"))}
     missing = [n for n in wanted if n not in values]
     if missing:
-        say(f"секретов нет в .env: {', '.join(missing)} — процессы их не увидят")
+        say(f"секретов нет в .env: {', '.join(missing)}; процессы их не увидят")
     return values
 
 
@@ -193,7 +193,7 @@ def ensure_postgres(app: str, extensions: List[str], *, say: Say) -> dict:
     while docker("exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "postgres",
                  check=False, timeout=30).returncode:
         if time.monotonic() > deadline:
-            raise DevError(f"{name}: база не поднялась за 90 с — `docker logs {name}`")
+            raise DevError(f"{name}: база не поднялась за 90 с, причина в `docker logs {name}`")
         time.sleep(1)
 
     def psql(sql: str, database: str = "postgres") -> str:
@@ -232,7 +232,7 @@ def ensure_bucket(app: str, *, say: Say) -> dict:
             if b"created bucket" in made.stdout:
                 break
         if time.monotonic() > deadline:
-            raise DevError(f"{name}: хранилище не поднялось за 90 с — `docker logs {name}`")
+            raise DevError(f"{name}: хранилище не поднялось за 90 с, причина в `docker logs {name}`")
         time.sleep(1)
     return {"container": name, "port": port, "bucket": bucket}
 
@@ -366,7 +366,7 @@ def build_image(dev: dict, *, say: Say) -> str:
         for line in build.stdout:
             say("build   │ " + line.decode(errors="replace").rstrip())
         if build.wait():
-            raise DevError("образ не собрался — причина выше; на платформе было бы то же")
+            raise DevError("образ не собрался, причина выше; на платформе было бы то же")
     return image
 
 
@@ -461,7 +461,7 @@ def _command(proc: dict, process: str) -> List[str]:
     cmd = (proc.get("cmd") or "").strip()
     if not cmd:
         raise DevError(f"у процесса {process} нет cmd: без своей машины его запускает только "
-                       "образ — `looma dev --docker`")
+                       "образ: `looma dev --docker`")
     return ["/bin/sh", "-c", cmd]
 
 
@@ -471,7 +471,7 @@ def prepare(looma: Looma, root: Path, *, docker_mode: bool, with_data: bool,
     dev = session(looma, root, say=say)
     manifest = dev["manifest"]
     if manifest["runtime"]["kind"] == "docker" and not docker_mode:
-        say("runtime: docker — процессы запускаются в образе (как с --docker)")
+        say("runtime docker: процессы запускаются в образе (как с --docker)")
         docker_mode = True
     data = data_up(dev["app"], manifest, say=say) if with_data else {}
     if not with_data and manifest.get("data"):
@@ -527,7 +527,7 @@ def summary(dev: dict) -> List[str]:
         if proc.get("kind") == "web":
             lines.append(f"{name:<8} http://127.0.0.1:{proc['port']}/")
         elif proc.get("kind") == "cron":
-            lines.append(f"{name:<8} cron «{proc.get('schedule')}» — не по расписанию: "
+            lines.append(f"{name:<8} cron «{proc.get('schedule')}», не по расписанию: "
                          f"`looma dev run {name}`")
     return lines
 
@@ -541,13 +541,13 @@ def up(looma: Looma, root: Path, *, docker_mode: bool = False, with_data: bool =
     for line in summary(dev):
         say(line)
     if not chosen:
-        say("постоянных процессов нет — `looma dev run <процесс>`")
+        say("постоянных процессов нет; процесс по расписанию запускается командой `looma dev run <процесс>`")
         return 0
     runner = Runner(say)
     try:
         for process in chosen:
             launch(looma, dev, runner, process)
-        say("Ctrl+C — остановить")
+        say("Ctrl+C останавливает процессы")
         return runner.wait(stop)
     finally:
         runner.stop()

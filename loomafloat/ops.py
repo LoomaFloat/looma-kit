@@ -267,7 +267,7 @@ def validate(looma: Optional[Looma], root: Path) -> dict:
     root, _ = service_root(root)
     path = root / MANIFEST
     if not path.is_file():
-        raise OpError(f"в {root} нет {MANIFEST}: черновик манифеста — в отчёте `looma assess`")
+        raise OpError(f"в {root} нет {MANIFEST}: черновик манифеста есть в отчёте `looma assess`")
     text = path.read_text(encoding="utf-8")
     problems, warnings, models = [], [], []
     icon = _ICON.search(text)
@@ -316,7 +316,7 @@ def validate(looma: Optional[Looma], root: Path) -> dict:
             "archive": archive, "directory": str(root)}
 
 
-STATES = {"live": "в каталоге", "pending": "ждёт модерации", "rejected": "не в каталоге",
+STATES = {"live": "на витрине", "pending": "ждёт модерации", "rejected": "не на витрине",
           "unlisted": "снята автором", "blocked": "закрыта модератором", "none": "не публиковалась"}
 
 
@@ -430,7 +430,7 @@ def price_of(pairs) -> dict:
         try:
             kopecks = round(float(value.replace(",", ".")) * 100)
         except ValueError:
-            raise EntryError(f"{pair!r}: рубли — число, например out=12.5") from None
+            raise EntryError(f"{pair!r}: рубли числом, например out=12.5") from None
         if kopecks < 0:
             raise EntryError(f"{pair!r}: цена не бывает отрицательной")
         if kopecks:
@@ -893,6 +893,57 @@ def version_state(item: dict) -> str:
     return RECIPE_STATES.get(status, status or "")
 
 
+def attached_lines(made: dict, model: str, build: str) -> list:
+    """Что сказать после `looma build attach` к общей модели: присоединена или
+    уже была (ревью второго круга, п. 30)."""
+    ref = made.get("build") or build
+    if made.get("already"):
+        return [f"сборка {ref} уже присоединена к модели {model}: вторая не нужна"]
+    return [f"сборка {ref} присоединена к модели {model}: обычные вызовы идут и на неё, "
+            "реплика поднимется по спросу",
+            f"вызов на ней: `looma call {model} --build {ref}`"]
+
+
+def out_path(out: str, job_id: str, data: bytes):
+    """Куда сохранить файл задания: в существующую папку — `<номер>.<расширение>`
+    по началу файла, иначе сам путь (ревью второго круга, п. 34)."""
+    from pathlib import Path
+
+    target = Path(out)
+    if not target.is_dir():
+        return target
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        suffix = ".png"
+    elif data[:3] == b"\xff\xd8\xff":
+        suffix = ".jpg"
+    elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        suffix = ".webp"
+    elif data[:4] == b"GIF8":
+        suffix = ".gif"
+    elif data[:4] == b"\x1aE\xdf\xa3":
+        suffix = ".webm"
+    elif data[4:8] == b"ftyp" and data[8:12] in (b"avif", b"avis"):
+        suffix = ".avif"
+    elif data[4:8] == b"ftyp" and data[8:12] in (b"heic", b"heix", b"mif1", b"msf1"):
+        suffix = ".heic"
+    elif data[4:8] == b"ftyp":
+        suffix = ".mp4"
+    else:
+        suffix = ".bin"
+    return target / f"{job_id}{suffix}"
+
+
+def kind_of(looma, model: str) -> str:
+    """Род модели или рецепта из каталога: chat, image, video, api; пусто —
+    не нашли (тогда чат, как раньше)."""
+    try:
+        found = looma.models(model)
+    except LoomaError:
+        return ""
+    exact = [m for m in found if str(m.get("id") or "").lower() == model.lower()]
+    return str((exact or found or [{}])[0].get("kind") or "")
+
+
 def recipe_ref(looma, ref: str) -> str:
     """Полное имя рецепта: `автор/рецепт`; без автора — свой."""
     ref = str(ref or "").strip().strip("/")
@@ -1032,8 +1083,10 @@ def build_lines(row: dict) -> list:
     lines.append(f"  {build_surcharge(row.get('surcharge') or {})}")
     models = row.get("models") or []
     lines.append(f"  модели: {', '.join(models)}" if models else "  моделей на ней пока нет")
-    lines.append(f"  закрепить: build: {row['ref']} в шаге gpu: манифеста, "
-                 f"`looma call <модель> --build {row['ref']}`")
+    if not row.get("cancelled"):
+        # Закрепляют сборку, присоединённую к модели; отменённую не закрепляют.
+        lines.append(f"  закрепить: build: {row['ref']} в шаге gpu: манифеста, "
+                     f"`looma call <модель> --build {row['ref']}` (сборка присоединена к модели)")
     return lines
 
 
@@ -1141,8 +1194,11 @@ def weight_records_lines(doc: dict) -> list:
 
 
 def size_text(size) -> str:
-    """Размер словами: байты, КБ, МБ или ГиБ (мелкий файл не «0 КБ»)."""
+    """Размер словами: байты, КБ, МБ или ГиБ (мелкий файл не «0 КБ»);
+    неизвестный — словами, а не «0 байт»."""
     size = int(size or 0)
+    if size <= 0:
+        return "размер неизвестен"
     if size >= 2 ** 30:
         return f"{size / 2 ** 30:.1f} ГиБ"
     if size >= 2 ** 20:
@@ -1395,8 +1451,14 @@ def job_lines(doc: dict) -> list:
     if error:
         out.append(f"  ошибка: {error.get('message') if isinstance(error, dict) else error}")
     result = doc.get("result") or {}
-    if result:
-        out.append(f"  ответ службы: {result.get('status')}, {result.get('bytes', 0)} байт, "
+    if doc.get("type") in ("image", "video"):
+        # Задание изображения или видео: файл готов, размер в описании
+        # задания (ревью второго круга, п. 34).
+        if result:
+            what = "изображение" if doc["type"] == "image" else "видео"
+            out.append(f"  готово: {what}, {size_text(detail.get('bytes'))}")
+    elif result:
+        out.append(f"  ответ службы: {result.get('status')}, {size_text(result.get('bytes'))}, "
                    f"{result.get('content_type') or 'без типа'}")
     for item in result.get("outputs") or []:
         where = f"узел {item['node']}, " if item.get("node") else ""

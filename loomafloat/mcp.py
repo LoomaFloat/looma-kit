@@ -148,16 +148,18 @@ TOOLS = [
                     "манифеста, build у рецепта-настройки) предлагай, только когда сервису "
                     "нужно поведение именно этой сборки (формат вывода, своё расширение, "
                     "воспроизводимость); закрепление может стоить надбавку её автора. Не "
-                    "закрепляй ради скорости или цены: это решает площадка. Выбрав сборку, "
-                    "проверь её пробным вызовом looma_call с build. list: сборки (с model: "
+                    "закрепляй ради скорости или цены: это решает площадка. Закреплённый вызов "
+                    "идёт только на присоединённую сборку: чужую до присоединения проверь "
+                    "своей сборкой на своих узлах (attach с own=true и name, вызов "
+                    "автор/имя). list: сборки (с model: "
                     "сборки модели); show: подробно; add: своя сборка из движка (engine) и "
                     "открытых расширений (extensions), движок без расширений уже сборка; set: "
                     "summary, cards, surcharge (копейки по единицам: price_in, price_out, "
                     "price_image, price_second, price_call; {} убирает) своей сборки или движка; "
-                    "attach: присоединить проверенную сборку к модели (own=true и name: своя "
-                    "сборка на своих узлах, отвечает только автору), только по слову автора: "
-                    "от модели площадки сборку отцепляет лишь администратор; detach: отцепить "
-                    "(владелец модели). Аргументы: list (model), show и set (ref), add (ref, "
+                    "attach: присоединить сборку к модели (own=true и name: своя сборка на своих "
+                    "узлах, отвечает только автору), только по слову автора; повторное "
+                    "отвечает имеющейся строкой; detach: отцепить (владелец модели; от модели "
+                    "площадки тот, кто присоединил, и администратор). Аргументы: list (model), show и set (ref), add (ref, "
                     "engine, extensions, summary, cards, surcharge), attach (model, build, "
                     "own, name), detach (model, build).",
      "inputSchema": {"type": "object", "properties": {
@@ -322,9 +324,11 @@ TOOLS = [
                     "считается заданием (input: входы, files: имя → путь к файлу, out: "
                     "файл или папка). Модель со своим API (`автор/модель`): path, method, "
                     "body, headers; async=true: долгое вычисление заданием, ответом придёт номер "
-                    "задания для looma_job. Ответ службы с двоичным телом пишется в out. build "
-                    "закрепляет сборку модели (looma/vllm, автор/сборка): ответит только она, "
-                    "так проверяют выбранную сборку.",
+                    "задания для looma_job (у изображения и видео тоже). Ответ службы с двоичным "
+                    "телом пишется в out. build закрепляет присоединённую сборку модели "
+                    "(looma/vllm, автор/сборка): ответит только она. Чужую сборку до "
+                    "присоединения проверяют своей сборкой на своих узлах (looma_build attach "
+                    "с own=true).",
      "inputSchema": {"type": "object", "properties": {
          "model": {"type": "string"}, "text": {"type": "string"},
          "image_prompt": {"type": "string"},
@@ -344,9 +348,9 @@ TOOLS = [
          "out": {"type": "string", "description": "файл для изображения или двоичного ответа"}},
          "required": ["model"]}},
     {"name": "looma_job",
-     "description": "Задание (run_… или вызов черновика cmp_…): состояние, ход в процентах, ответ службы. wait=true: "
-                    "дождаться (до timeout_s), out: сохранить тело ответа в файл, cancel: "
-                    "снять.",
+     "description": "Задание (run_…, img_…, vid_… или вызов черновика cmp_…): состояние, ход в процентах, результат. wait=true: "
+                    "дождаться (до timeout_s), out: сохранить результат в файл или в папку "
+                    "(файл ляжет туда под номером задания), cancel: снять.",
      "inputSchema": {"type": "object", "properties": {
          "id": {"type": "string"}, "wait": {"type": "boolean"},
          "timeout_s": {"type": "number"}, "out": {"type": "string"},
@@ -701,10 +705,10 @@ TOOLS = [
                     "модерацию. Только по просьбе пользователя: страницу сервиса увидят все.",
      "inputSchema": {"type": "object", "properties": {"app": _app_prop()}, "required": ["app"]}},
     {"name": "looma_listing",
-     "description": "Страница сервиса в маркетплейсе: в каталоге ли, что на модерации, причина отказа.",
+     "description": "Страница сервиса на витрине: опубликована ли, что на модерации, причина отказа.",
      "inputSchema": {"type": "object", "properties": {"app": _app_prop()}, "required": ["app"]}},
     {"name": "looma_unpublish",
-     "description": "Снять страницу сервиса из каталога (вернуть: looma_publish, снова через "
+     "description": "Снять страницу сервиса с витрины (вернуть: looma_publish, снова через "
                     "модерацию). Только по просьбе пользователя.",
      "inputSchema": {"type": "object", "properties": {"app": _app_prop()}, "required": ["app"]}},
     {"name": "looma_destroy",
@@ -895,7 +899,9 @@ class Server:
             if not model or not build:
                 raise ops.OpError("attach: model и build")
             made = builds.attach(model, build, own=own, name=name)
-            return {**made, "next": f"проверь пробным вызовом: looma_call model={model} "
+            if made.get("already"):
+                return {**made, "note": ops.attached_lines(made, model, build)[0]}
+            return {**made, "next": f"вызов на ней: looma_call model={model} "
                                     f"build={made.get('label') if own else build}"}
         if action == "detach":
             if not model or not build:
@@ -906,8 +912,8 @@ class Server:
                     if (model in names and row.get("build") == build) or \
                             row.get("label") == build:
                         return builds.detach(row["id"])
-            raise ops.OpError(f"сборки {build} у модели {model} среди ваших нет: отцепить "
-                              "может владелец модели, у моделей площадки администратор")
+            # Сборка модели площадки, которую присоединили вы: по имени.
+            return builds.detach(model=model, build=build)
         raise ops.OpError(f"неизвестное действие {action}")
 
     def looma_model_list(self):
@@ -1034,6 +1040,20 @@ class Server:
         if "@" in model and "/" in model.partition("@")[0]:
             return self._draft(model, text=text, image_prompt=image_prompt, input=input,
                                files=files, out=out, wait=not wait_not)
+        if (wait_not or (input and not image_prompt)) and not path and body is None:
+            # `async` у изображения или видео (рецепт-граф, модель): задание, как
+            # `looma call --async` (ревью второго круга, п. 33). Граф со своим
+            # API и полями входа зовут через /v1/run, как CLI.
+            kind = ops.kind_of(self.looma, model)
+            if kind == "api" and not image_prompt:
+                path, body, input = "/", input or {}, None
+            elif kind in ("image", "video") and wait_not:
+                job = self.looma.job_create(kind, {"model": model,
+                                                   "prompt": image_prompt or text or "",
+                                                   **({"input": input} if input else {}),
+                                                   **pin})
+                return {"job": job.doc,
+                        "next": f"looma_job id={job.id} wait=true out=<файл или папка>"}
         if input and not image_prompt:
             return {"model": model, "answer": self.looma.chat(model, input=input, **pin), **pin}
         if image_prompt:
@@ -1113,8 +1133,10 @@ class Server:
                 raise
         doc = dict(job.doc)
         if out and (doc.get("result") or {}).get("url"):
-            Path(out).write_bytes(job.content())
-            doc["saved"] = str(Path(out).resolve())
+            data = job.content()
+            target = ops.out_path(out, job.id, data)
+            target.write_bytes(data)
+            doc["saved"] = str(target.resolve())
         return doc
 
     def looma_income(self, period: str = "month"):

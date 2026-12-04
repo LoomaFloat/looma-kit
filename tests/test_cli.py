@@ -316,7 +316,7 @@ def test_publish_listing_and_unpublish(api, capsys, tmp_path, monkeypatch):
     listing["versions"][0].update(status="approved", reason="")
     listing.update(live_version=1, url="https://market.example.ru/app/bot")
     code, out, _ = run(capsys, "listing")
-    assert "в каталоге, версия 1: https://market.example.ru/app/bot" in out
+    assert "на витрине, версия 1: https://market.example.ru/app/bot" in out
     code, out, _ = run(capsys, "unpublish")
     assert code == 0 and "снята автором" in out and "looma publish" in out
 
@@ -1276,5 +1276,10 @@ def test_build_detach_finds_the_row_among_own_models(api, capsys):
                                   "label": "anna/legal#looma/vllm"}]}]
     code, out, _err = run(capsys, "build", "detach", "anna/legal", "looma/vllm")
     assert code == 0 and "отцеплена" in out and state.detached == [9]
-    code, _out, err = run(capsys, "build", "detach", "Qwen/Qwen3-8B", "looma/vllm")
-    assert code == 1 and "администратор" in err
+    # Сборку модели площадки, присоединённую им самим, автор в своих моделях не
+    # видит: kit отцепляет её по имени модели и сборки, сервер проверяет права.
+    state.attached_by_me = {("Qwen/Qwen3-8B", "looma/vllm"): 40}
+    code, out, _err = run(capsys, "build", "detach", "Qwen/Qwen3-8B", "looma/vllm")
+    assert code == 0 and state.detached == [9, 40]
+    code, _out, err = run(capsys, "build", "detach", "Qwen/Qwen3-8B", "bob/v100")
+    assert code == 1 and "у вас нет" in err

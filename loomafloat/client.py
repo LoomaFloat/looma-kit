@@ -320,7 +320,7 @@ class Looma:
         клиента маркетплейса. `id` — чтобы повтор не записался дважды."""
         client = client or self.client
         if not client:
-            raise LoomaError(400, "charge: какой клиент? — client_of(заголовки запроса)")
+            raise LoomaError(400, "charge: какой клиент? Его даёт client_of(заголовки запроса)")
         payload = {"client": client, "event": event, "quantity": quantity}
         if id:
             payload["id"] = id
@@ -1073,7 +1073,7 @@ class Builds:
                          body, key=self.looma.key)
 
     def attach(self, model: str, build: str, *, own: bool = False, name: str = "") -> dict:
-        """Присоединить проверенную сборку к модели: обычные вызовы модели
+        """Присоединить сборку, прошедшую ревью, к модели: обычные вызовы модели
         пойдут и на её реплики. `own=True` — своя сборка на своих узлах: она
         отвечает только вам и вашим сервисам и зовётся `автор/name`."""
         body: dict = {"model": model, "build": build}
@@ -1081,10 +1081,12 @@ class Builds:
             body.update(own=True, name=name)
         return send_json("POST", self._url("/attach"), body, key=self.looma.key)
 
-    def detach(self, row_id: int) -> dict:
+    def detach(self, row_id: Optional[int] = None, *, model: str = "", build: str = "") -> dict:
         """Отцепить сборку от модели: номер строки сборки (`id` из `attach`
-        или `builds` модели)."""
-        return send_json("POST", self._url("/detach"), {"id": int(row_id)}, key=self.looma.key)
+        или `builds` модели) или имя модели и сборки (так отцепляет тот, кто
+        присоединил сборку к модели площадки)."""
+        body = {"id": int(row_id)} if row_id is not None else {"model": model, "build": build}
+        return send_json("POST", self._url("/detach"), body, key=self.looma.key)
 
 
 class Access:

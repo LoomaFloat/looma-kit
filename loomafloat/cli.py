@@ -1220,16 +1220,17 @@ def cmd_build(args) -> None:
                 say(f"{made['label']}: ваша сборка модели на ваших узлах, отвечает только вам и "
                     f"вашим сервисам; зовут по имени {made['label']}")
             else:
-                say(f"сборка {made.get('build') or args.build} присоединена к модели {ref}: "
-                    "обычные вызовы идут и на неё, реплика поднимется по спросу")
-                say(f"проверить её пробным вызовом: `looma call {ref} --build "
-                    f"{made.get('build') or args.build}`")
+                for line in ops.attached_lines(made, ref, args.build):
+                    say(line)
             return
         if action == "detach":
             if not args.build:
                 raise Stop("какую сборку? looma build detach <модель> <сборка>")
             row = _build_row(looma, ref, args.build)
-            looma.builds.detach(row)
+            # Сборку, присоединённую к модели площадки, присоединивший в своих
+            # моделях не видит: отцепляет по имени модели и сборки.
+            looma.builds.detach(row) if row is not None else \
+                looma.builds.detach(model=ref, build=args.build)
             say(f"сборка {args.build} отцеплена от модели {ref}; её реплики снимаются")
             return
         raise Stop(f"неизвестное действие {action}")
@@ -1237,9 +1238,10 @@ def cmd_build(args) -> None:
         raise Stop(str(exc)) from None
 
 
-def _build_row(looma, model: str, build: str) -> int:
+def _build_row(looma, model: str, build: str) -> Optional[int]:
     """Номер строки сборки модели: из своих моделей (сборка своей модели или
-    своя сборка на своих узлах)."""
+    своя сборка на своих узлах); нет среди своих — None, сервер найдёт её по
+    имени модели и сборки."""
     for entry in looma.entries.list():
         names = {entry.get("label"), entry.get("name"), *(entry.get("aliases") or [])}
         for row in entry.get("builds") or []:
@@ -1247,9 +1249,7 @@ def _build_row(looma, model: str, build: str) -> int:
                 return int(row["id"])
         if entry.get("label") == build and entry.get("model_of"):
             return int(entry["id"])
-    raise Stop(f"сборки {build} у модели {model} среди ваших нет. Отцепить сборку может "
-               "владелец модели, у моделей площадки администратор; свою сборку на своих "
-               "узлах зовут её именем: looma build detach <модель> <автор/имя>")
+    return None
 
 
 def cmd_model(args) -> None:
@@ -1534,7 +1534,8 @@ def cmd_call(args) -> None:
             job = looma.job_create(kind, body)
             for line in ops.job_lines(job.doc):
                 say(line)
-            say(f"дождаться и забрать: `looma job {job.id} --wait --out результат`")
+            say(f"дождаться и забрать: `looma job {job.id} --wait --out .` (файл ляжет в "
+                "текущую папку под номером задания)")
             return
         if kind == "image":
             args.image = args.text or ""
@@ -1586,14 +1587,8 @@ def cmd_call(args) -> None:
 
 
 def _kind_of(looma, model: str) -> str:
-    """Род модели или рецепта из каталога: chat, image, video, api; пусто —
-    не нашли (тогда чат, как раньше)."""
-    try:
-        found = looma.models(model)
-    except LoomaError:
-        return ""
-    exact = [m for m in found if str(m.get("id") or "").lower() == model.lower()]
-    return str((exact or found or [{}])[0].get("kind") or "")
+    """Род модели или рецепта из каталога (`ops.kind_of`)."""
+    return ops.kind_of(looma, model)
 
 
 def _how_to_use(made: dict) -> str:
@@ -1622,6 +1617,9 @@ def _video_suffix(data: bytes) -> str:
     return ".mp4"
 
 
+_out_path = ops.out_path
+
+
 def cmd_job(args) -> None:
     looma = _looma(args)
     job = looma.job(args.id)
@@ -1645,7 +1643,9 @@ def cmd_job(args) -> None:
         for path in job.save_outputs(Path(args.out)):
             say(f"  {path}")
     elif args.out and result.get("url"):
-        _write_or_say(job.content(), args.out, result.get("content_type") or "")
+        data = job.content()
+        _write_or_say(data, str(_out_path(args.out, job.id, data)),
+                      result.get("content_type") or "")
 
 
 def cmd_income(args) -> None:
@@ -2344,7 +2344,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--header", action="append", metavar="Имя: значение",
                    help="свой API: заголовок, можно несколько раз")
     p.add_argument("--async", dest="wait_not", action="store_true",
-                   help="свой API: долгое вычисление заданием (Prefer: respond-async)")
+                   help="заданием, ответ потом (`looma job`): свой API, изображение и видео")
     p.add_argument("--build", metavar="сборка",
                    help="закрепить сборку модели (looma/vllm, автор/сборка): ответит только "
                         "она, её реплика поднимется по спросу")
@@ -2353,7 +2353,8 @@ def parser() -> argparse.ArgumentParser:
     p = command("job", cmd_job, "задание: состояние, ожидание, результат, отмена")
     p.add_argument("id", help="номер задания (run_… или вызова черновика cmp_…)")
     p.add_argument("--wait", action="store_true", help="дождаться конца")
-    p.add_argument("--out", help="сохранить ответ службы в файл (ждёт конца)")
+    p.add_argument("--out", help="сохранить результат в файл или в папку, под номером "
+                                  "задания (ждёт конца)")
     p.add_argument("--cancel", action="store_true", help="снять задание")
 
     p = command("income", cmd_income, "доход: сервисы, свои модели, движки, узлы")
@@ -2414,9 +2415,9 @@ def parser() -> argparse.ArgumentParser:
     command("publish", cmd_publish,
             "отправить в маркетплейс страницу сервиса и цены из релиза на prod (через модерацию)",
             app=True)
-    command("listing", cmd_listing, "страница сервиса в маркетплейсе: в каталоге, на модерации, отказ",
+    command("listing", cmd_listing, "страница сервиса на витрине: опубликована, на модерации, отказ",
             app=True)
-    command("unpublish", cmd_unpublish, "снять страницу сервиса из каталога", app=True)
+    command("unpublish", cmd_unpublish, "снять страницу сервиса с витрины", app=True)
 
     p = command("mcp", cmd_mcp, "MCP-сервер для Claude Code, Cursor и других агентов (stdio)")
     p.add_argument("--print-config", action="store_true", help="как подключить к агенту")

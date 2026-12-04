@@ -2,9 +2,9 @@
 name: looma-engine
 description: Свой код на видеокарте на Looma Float: оформить движок, проверить у себя и на своём узле без ревью, модель на нём, пробные вызовы, долгие вычисления, ревью для сети, доля.
 license: MIT
-compatibility: Нужны CLI looma (github.com/LoomaFloat/looma-kit) 0.6.0+, вход `looma login` и имя автора; для проверки на своём узле машина с NVIDIA.
+compatibility: Нужны CLI looma (github.com/LoomaFloat/looma-kit), вход `looma login` и имя автора; для проверки на своём узле машина с NVIDIA.
 metadata:
-  version: "0.10.0"
+  version: "0.9.3"
   homepage: "https://github.com/LoomaFloat/looma-kit"
 ---
 
@@ -182,7 +182,7 @@ looma node list                               # движок «не встане
    `looma model set solver --engine-version <N> --network`. Это для модели на своих
    весах или без весов; на чужих открытых весах в сеть выходит общая модель, а движок
    присоединяют к ней сборкой: `looma build attach <адрес весов> anna/solver` (только по
-   слову автора: от модели площадки сборку отцепляет лишь администратор).
+   слову автора; от модели площадки её отцепляет тот, кто присоединил, или администратор).
 3. Цена модели: `looma model set solver --price call=1.5` (за вызов или единицу), у чата
    `--price in=… --price out=…`; публикация модели: `looma model publish solver`.
 4. Другим авторам: `looma engine open solver`. Доля (`--fee`) идёт автору движка с чужих
