@@ -348,7 +348,7 @@ TOOLS = [
          "out": {"type": "string", "description": "файл для изображения или двоичного ответа"}},
          "required": ["model"]}},
     {"name": "looma_job",
-     "description": "Задание (run_…, img_…, vid_… или вызов черновика cmp_…): состояние, ход в процентах, результат. wait=true: "
+     "description": "Задание (run_…, image_…, video_… или вызов черновика cmp_…): состояние, ход в процентах, результат. wait=true: "
                     "дождаться (до timeout_s), out: сохранить результат в файл или в папку "
                     "(файл ляжет туда под номером задания), cancel: снять.",
      "inputSchema": {"type": "object", "properties": {
@@ -841,7 +841,8 @@ class Server:
 
     def looma_models(self, query: str = ""):
         keep = ("id", "kind", "status", "context", "dimensions", "owned_by", "price_in",
-                "price_out", "price_image", "price_second", "aliases", "weights", "builds")
+                "price_out", "price_image", "price_second", "price_call", "aliases", "weights",
+                "builds")
         rows = [{k: m.get(k) for k in keep if m.get(k) is not None}
                 for m in self.looma.models(query)]
         if query and not rows:
@@ -1046,12 +1047,19 @@ class Server:
             # API и полями входа зовут через /v1/run, как CLI.
             kind = ops.kind_of(self.looma, model)
             if kind == "api" and not image_prompt:
-                path, body, input = "/", input or {}, None
+                # Без полей входа тело пустое, как у CLI (ревью третьего круга,
+                # п. 20).
+                path, body, input = "/", input if input else None, None
             elif kind in ("image", "video") and wait_not:
-                job = self.looma.job_create(kind, {"model": model,
-                                                   "prompt": image_prompt or text or "",
-                                                   **({"input": input} if input else {}),
-                                                   **pin})
+                from loomafloat.client import _data_url
+
+                job = self.looma.job_create(kind, {
+                    "model": model, "prompt": image_prompt or text or "",
+                    **({"input": input} if input else {}),
+                    # Исходные изображения правки идут в задание (п. 20).
+                    **({"images": [_data_url(item) for item in images]}
+                       if images and kind == "image" else {}),
+                    **pin})
                 return {"job": job.doc,
                         "next": f"looma_job id={job.id} wait=true out=<файл или папка>"}
         if input and not image_prompt:
@@ -1132,9 +1140,14 @@ class Server:
                     return {**job.doc, "note": f"ещё идёт; спросите позже: {exc.message}"}
                 raise
         doc = dict(job.doc)
-        if out and (doc.get("result") or {}).get("url"):
+        result = doc.get("result") or {}
+        if out and result.get("outputs"):
+            # Выходы графа и движка файлами в папку, как CLI (ревью третьего
+            # круга, п. 20); папки нет — заводится.
+            doc["saved"] = [str(path.resolve()) for path in job.save_outputs(Path(out))]
+        elif out and result.get("url"):
             data = job.content()
-            target = ops.out_path(out, job.id, data)
+            target = ops.out_path(out, job.id, data, result.get("content_type") or "")
             target.write_bytes(data)
             doc["saved"] = str(target.resolve())
         return doc

@@ -904,14 +904,26 @@ def attached_lines(made: dict, model: str, build: str) -> list:
             f"вызов на ней: `looma call {model} --build {ref}`"]
 
 
-def out_path(out: str, job_id: str, data: bytes):
+#: Расширение файла по типу ответа службы.
+SUFFIXES = {"application/json": ".json", "text/plain": ".txt", "text/html": ".html",
+            "text/csv": ".csv", "image/png": ".png", "image/jpeg": ".jpg",
+            "image/webp": ".webp", "image/gif": ".gif", "image/avif": ".avif",
+            "video/mp4": ".mp4", "video/webm": ".webm", "audio/mpeg": ".mp3",
+            "audio/wav": ".wav", "application/zip": ".zip", "application/pdf": ".pdf"}
+
+
+def out_path(out: str, job_id: str, data: bytes, content_type: str = ""):
     """Куда сохранить файл задания: в существующую папку — `<номер>.<расширение>`
-    по началу файла, иначе сам путь (ревью второго круга, п. 34)."""
+    по типу ответа, иначе по началу файла; не папка — сам путь (ревью второго
+    круга, п. 34; третьего, п. 20)."""
     from pathlib import Path
 
     target = Path(out)
     if not target.is_dir():
         return target
+    known = SUFFIXES.get(str(content_type or "").split(";")[0].strip().lower())
+    if known:
+        return target / f"{job_id}{known}"
     if data[:8] == b"\x89PNG\r\n\x1a\n":
         suffix = ".png"
     elif data[:3] == b"\xff\xd8\xff":
@@ -1175,30 +1187,38 @@ def weight_records_lines(doc: dict) -> list:
         others = int(item.get("used_by") or 0) - len(models)
         used = ", ".join(models) + (f" и ещё {others}" if models and others > 0 else "") \
             if models else (f"моделей других авторов: {others}" if others > 0 else "моделей нет")
-        lines.append(f"  {item['ref']}  {weight_content(item)}  {size_text(item.get('bytes'))}  "
+        lines.append(f"  {item['ref']}  {weight_content(item)}  {weights_size(item.get('bytes'))}  "
                      f"коммит {str(item.get('revision') or '')[:8]} (версия {item.get('version')})"
                      f"  {state}  {used}")
     lines.append("открытые веса авторов: " + (str(len(opened)) if opened else "пока нет"))
     for item in opened:
-        lines.append(f"  {item['ref']}  {weight_content(item)}  {size_text(item.get('bytes'))}"
+        lines.append(f"  {item['ref']}  {weight_content(item)}  {weights_size(item.get('bytes'))}"
                      f"  моделей {item.get('used_by') or 0}")
     if adapters:
         lines.append(f"адаптеры: {len(adapters)}")
         for item in adapters:
             lines.append(f"  {item['name']}  обучен на {item.get('base_model')}  "
-                         f"{size_text(item.get('bytes'))}")
+                         f"{weights_size(item.get('bytes'))}")
     if mine or opened:
         lines.append("модель из записи: `looma model add --weights автор/веса` (модель зовётся "
                      "адресом весов)")
     return lines
 
 
+def weights_size(size) -> str:
+    """Размер весов: сервер пишет 0, когда размера не знает."""
+    return size_text(size or None)
+
+
 def size_text(size) -> str:
-    """Размер словами: байты, КБ, МБ или ГиБ (мелкий файл не «0 КБ»);
-    неизвестный — словами, а не «0 байт»."""
-    size = int(size or 0)
-    if size <= 0:
+    """Размер словами: байты, КБ, МБ или ГиБ (мелкий файл не «0 КБ»); размера
+    нет — «размер неизвестен», пустой файл — «0 байт» (ревью третьего круга,
+    п. 20)."""
+    if size is None or size == "":
         return "размер неизвестен"
+    size = int(size)
+    if size <= 0:
+        return "0 байт"
     if size >= 2 ** 30:
         return f"{size / 2 ** 30:.1f} ГиБ"
     if size >= 2 ** 20:
@@ -1218,13 +1238,13 @@ def weights_lines(doc: dict) -> list:
                      "--folder checkpoints`")
     for item in mine:
         lines.append(f"  {item.get('entry') or item.get('id')}  {item['folder']}  {item['name']}"
-                     f"  {size_text(item.get('size'))}  коммит {str(item.get('revision') or '')[:8]}")
+                     f"  {weights_size(item.get('size'))}  коммит {str(item.get('revision') or '')[:8]}")
     lines.append("общий список (записи площадки, открытые записи авторов, веса опубликованных "
                  "моделей): " + (str(len(shared)) if shared else "пока нет"))
     for item in shared:
         where = [item["entry"]] if item.get("entry") else []
         where += list(item.get("models") or [])
-        lines.append(f"  {item['folder']}  {item['name']}  {size_text(item.get('size'))}"
+        lines.append(f"  {item['folder']}  {item['name']}  {weights_size(item.get('size'))}"
                      + (f"  ({', '.join(where)})" if where else ""))
     if mine or shared:
         lines.append("в графе файл называют так, как в списке: именем файла, а при одинаковых "
@@ -1242,7 +1262,7 @@ def run_lines(doc: dict) -> list:
     for item in doc.get("outputs") or []:
         where = "просмотр" if item.get("type") == "temp" else "результат"
         lines.append(f"  файл {item['index']}: узел {item.get('node')}, {item.get('filename')} "
-                     f"({where}, {size_text(int(item.get('bytes') or 0))})")
+                     f"({where}, {size_text(item.get('bytes'))})")
     for node, values in (doc.get("ui") or {}).items():
         for key, value in values.items():
             lines.append(f"  узел {node}, {key}: {json.dumps(value, ensure_ascii=False)[:300]}")
@@ -1345,7 +1365,8 @@ def layer_lines(layer: dict) -> list:
 
 
 def model_price_text(model: dict) -> str:
-    """Цена модели каталога строкой: за 1M токенов, изображение или секунду видео."""
+    """Цена модели каталога строкой: за 1M токенов, изображение, секунду видео
+    или вызов (рецепт-граф)."""
     parts = []
     if model.get("price_in") is not None or model.get("price_out") is not None:
         parts.append(f"вход {rubles(model.get('price_in') or 0)}, выход "
@@ -1354,6 +1375,8 @@ def model_price_text(model: dict) -> str:
         parts.append(f"{rubles(model['price_image'])} за изображение")
     if model.get("price_second") is not None:
         parts.append(f"{rubles(model['price_second'])} за секунду видео")
+    if model.get("price_call") is not None:
+        parts.append(f"{rubles(model['price_call'])} за вызов")
     return (" · " + "; ".join(parts)) if parts else ""
 
 
@@ -1464,7 +1487,7 @@ def job_lines(doc: dict) -> list:
         where = f"узел {item['node']}, " if item.get("node") else ""
         kind = " (просмотр)" if item.get("type") == "temp" else ""
         out.append(f"  файл {item['index']}: {where}{item.get('filename')}{kind}, "
-                   f"{size_text(int(item.get('bytes') or 0))}")
+                   f"{size_text(item.get('bytes'))}")
     return out
 
 

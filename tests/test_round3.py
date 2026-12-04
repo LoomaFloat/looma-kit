@@ -46,7 +46,7 @@ def test_п34_задание_изображения_размер_и_тип():
     lines = ops.job_lines(doc)
     assert not any("ответ службы" in line for line in lines), lines
     assert any("изображение, 519 байт" in line for line in lines), lines
-    assert ops.size_text(None) == "размер неизвестен" and ops.size_text(0) == "размер неизвестен"
+    assert ops.size_text(None) == "размер неизвестен" and ops.size_text(0) == "0 байт"
 
 
 def test_п34_out_в_существующую_папку(tmp_path):
@@ -63,8 +63,8 @@ def test_п30_повторное_присоединение_словами():
     assert lines[0] == "сборка looma/vllm уже присоединена к модели Qwen/Qwen3-8B: вторая не нужна"
 
 
-def test_п36_номер_kit_093():
-    assert loomafloat.__version__ == "0.9.3"
+def test_п36_номер_kit():
+    assert loomafloat.__version__ == "0.9.4"
 
 
 def test_mcp_граф_со_своим_api_и_input_идёт_в_run():

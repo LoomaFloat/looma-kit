@@ -852,11 +852,11 @@ def cmd_weights(args) -> None:
                 # Одни веса — одна запись по адресу репозитория (шаг 4).
                 whose = "ваша" if made.get("mine") else "площадки, общая"
                 say(f"{made['ref']}: " + ("уже есть, " if made.get("existed") else "")
-                    + f"{ops.size_text(made.get('bytes'))}, коммит {made['revision'][:8]}, "
+                    + f"{ops.weights_size(made.get('bytes'))}, коммит {made['revision'][:8]}, "
                     f"{verb}; запись {whose}")
             else:
                 say(f"{made['ref']}: {ops.weight_content(made)}, "
-                    f"{ops.size_text(made.get('bytes'))}, коммит {made['revision'][:8]}, {verb}; "
+                    f"{ops.weights_size(made.get('bytes'))}, коммит {made['revision'][:8]}, {verb}; "
                     + ("открыта авторам" if made.get("visibility") == "public"
                        else "видите только вы"))
             if made.get("note"):
@@ -884,11 +884,11 @@ def cmd_weights(args) -> None:
                 + (f": {', '.join(doc['models'])}" if doc.get("models") else ""))
             for version in doc.get("versions") or []:
                 say(f"  версия {version['number']}: коммит {version['revision'][:12]}, "
-                    f"{ops.size_text(version.get('bytes'))}"
+                    f"{ops.weights_size(version.get('bytes'))}"
                     + ("" if version.get("status") == "approved" else f", {version.get('status')}"))
             for item in doc.get("files") or []:
                 if not doc.get("whole"):
-                    say(f"  файл {item['path']} {ops.size_text(item.get('size'))}"
+                    say(f"  файл {item['path']} {ops.weights_size(item.get('size'))}"
                         + (f", папка {item['folder']}" if item.get("folder") else ""))
             return
         if action in ("open", "close"):
@@ -935,7 +935,7 @@ def _comfy_weights(looma, args) -> None:
                 return say(json.dumps(made, ensure_ascii=False, indent=2))
             verb = "закреплён заново" if made.get("updated") else "добавлен"
             say(f"{made['name']} {verb}: {made['folder']}, коммит {made['revision'][:8]}, "
-                f"{ops.size_text(made.get('size'))}. В графе: {made['name']!r}")
+                f"{ops.weights_size(made.get('size'))}. В графе: {made['name']!r}")
             if made.get("entry"):
                 say(f"запись весов: {made['entry']}; в описании вызова рецепта-графа "
                     f"{{entry: {made['entry'].split('@')[0]}, file: {made['file']}}}")
@@ -1521,6 +1521,22 @@ def cmd_call(args) -> None:
     fields = ops.recipe_of(args.input) if getattr(args, "input", None) else None
     # Закреплённая сборка модели (шаг 5): ответит только она.
     pin = {"build": args.build} if getattr(args, "build", None) else {}
+    if args.wait_not and (args.image is not None or args.video is not None):
+        # `--image`/`--video` с `--async`: задание, как у рода из каталога
+        # (ревью третьего круга, п. 20).
+        kind = "image" if args.image is not None else "video"
+        body = {"model": model, "prompt": (args.image if kind == "image" else args.video) or "",
+                **({"input": fields} if fields else {}), **pin}
+        if kind == "image" and args.source:
+            from loomafloat.client import _data_url
+
+            body["images"] = [_data_url(item) for item in args.source]
+        job = looma.job_create(kind, body)
+        for line in ops.job_lines(job.doc):
+            say(line)
+        say(f"дождаться и забрать: `looma job {job.id} --wait --out .` (файл ляжет в "
+            "текущую папку под номером задания)")
+        return
     if args.image is None and args.video is None and args.path is None \
             and args.data is None and not args.data_file:
         # Без флагов: род модели из каталога. Рецепт-граф делает изображение,
@@ -1644,7 +1660,8 @@ def cmd_job(args) -> None:
             say(f"  {path}")
     elif args.out and result.get("url"):
         data = job.content()
-        _write_or_say(data, str(_out_path(args.out, job.id, data)),
+        _write_or_say(data, str(_out_path(args.out, job.id, data,
+                                          result.get("content_type") or "")),
                       result.get("content_type") or "")
 
 
