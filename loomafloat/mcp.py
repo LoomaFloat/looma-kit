@@ -28,42 +28,43 @@ from loomafloat.pack import PackError
 
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
-INSTRUCTIONS = """Looma Float размещает сервисы с GPU-моделями. У сервиса (аргумент app)
-два окружения: staging (сюда встаёт каждый новый релиз) и prod (сюда — только
-переводом).
+INSTRUCTIONS = """Looma Float размещает сервисы, рецепты и модели на видеокартах сети. У
+сервиса (аргумент app) два окружения: staging, куда встаёт каждый новый релиз, и prod,
+куда релиз попадает только переводом.
 
 Правила:
 1. Проверь перед записью: перед looma_deploy, looma_promote, looma_rollback,
-   looma_stop и looma_secrets_set вызови looma_status — пойми, что сейчас
+   looma_stop и looma_secrets_set вызови looma_status и пойми, что сейчас
    запущено и на каком релизе.
-2. Проверь после записи: после looma_deploy открой staging через looma_check;
-   после looma_promote и looma_rollback — prod. Не отвечает или ошибка —
-   looma_logs нужного процесса и окружения, и только потом выводы.
-3. На prod — только когда staging проверен, или когда пользователь просит
-   явно. looma_destroy — только по прямой просьбе пользователя, это
-   необратимо (база и бакет уходят вместе с сервисом).
+2. Проверь после записи: после looma_deploy открой staging через looma_check,
+   после looma_promote и looma_rollback открой prod. Не отвечает или ошибка:
+   сначала looma_logs нужного процесса и окружения, потом выводы.
+3. На prod переводи, только когда staging проверен или пользователь просит
+   явно. looma_destroy только по прямой просьбе пользователя: это необратимо,
+   база и бакет уходят вместе с сервисом.
 4. Значения секретов не пересказывай и не пиши в файлы проекта: только
    looma_secrets_set. Процессы видят новые секреты после перезапуска.
 5. Релиз не собрался: причина в log_tail результата looma_deploy; поправь
-   проект и деплой снова. Модели сервис зовёт только те, что объявлены в
-   gpu: манифеста looma.yaml (иначе 403).
-6. Запустить у себя до деплоя — `looma dev` в терминале пользователя: окружение
-   как на платформе, база и бакет в Docker, секреты — в .env проекта.
-7. Перенос чужого проекта на площадку — по skill looma-port: looma_assess
+   проект и деплой снова. Модели и рецепты сервис зовёт только те, что объявлены
+   в gpu: манифеста looma.yaml (иначе 403).
+6. Запустить у себя до деплоя можно командой `looma dev` в терминале
+   пользователя: окружение как на площадке, база и бакет в Docker, секреты в
+   .env проекта.
+7. Перенос чужого проекта на площадку идёт по skill looma-port: looma_assess
    (что мешает), план пользователю, looma_port init (Looma-версия проекта в
    .looma/project, исходник не меняется), правки в ней, looma_validate
-   (манифест без релиза), looma_deploy, looma_check, отчёт. Модели для gpu: —
-   из looma_models.
-8. С чего начать с новым проектом или вопросом автора — skill looma: что перед
-   тобой (сервис, движок, модель, то и другое), какие возможности площадки ему
+   (манифест без релиза), looma_deploy, looma_check, отчёт. Модели для gpu:
+   бери из looma_models.
+8. С нового проекта или вопроса автора начинай по skill looma: что перед тобой
+   (сервис, рецепт, модель, сборка, движок), какие возможности площадки ему
    подходят, по какому пути идти.
 9. Свой код на видеокарте (движок): looma_engine_try ставит папку на свои узлы
-   автора без ревью; проверка — looma_model_add на этом движке, затем
-   looma_call. В сеть и другим авторам — только после ревью (looma_engine_submit
+   автора без ревью; проверка: looma_model_add на этом движке, затем
+   looma_call. В сеть и другим авторам только после ревью (looma_engine_submit
    с папкой движка, по просьбе пользователя; GitHub не нужен, но можно).
 10. Узлы: looma_node_connect даёт команду с ключом. Ключ не пересказывай; команду
    запускает пользователь на машине с видеокартой (или ты, если он попросил и
-   это его машина). Делиться узлом с сетью и выбирать принимаемый код —
+   это его машина). Делиться узлом с сетью и выбирать принимаемый код может
    только сам владелец в кабинете.
 """
 
@@ -124,7 +125,7 @@ TOOLS = [
                     "они тоже работают; в weights адрес весов. С query ищет модель по имени, "
                     "прежнему имени или адресу весов: одни веса дают одну модель, поэтому сначала "
                     "ищи, потом заводи (looma_model_add). В builds сборки модели (движок с "
-                    "расширениями): обычный вызов идёт на любую, площадка выбирает по картам.",
+                    "расширениями): обычный вызов идёт на свободную реплику любой из них.",
      "inputSchema": {"type": "object", "properties": {
          "query": {"type": "string", "description": "имя или адрес весов HuggingFace"}}}},
     {"name": "looma_hf",
@@ -238,10 +239,9 @@ TOOLS = [
                                                    "своём узле (looma_node_list)"},
          "handle": {"type": "string", "description": "имя автора, если ещё не задано"}}}},
     {"name": "looma_engine_list",
-     "description": "Свои движки и расширения автора: имя `автор/движок`, вид, открыт ли "
-                    "другим авторам, версии с решением ревью (pending, approved, rejected) и "
-                    "причиной отказа. На одобренном движке собирают модель: looma_model_add с "
-                    "engine `автор/движок`.",
+     "description": "Прежний список своих движков и расширений; уйдёт в следующем выпуске "
+                    "kit. Вместо него looma_build с action list: сборки и свой код на ревью "
+                    "одним списком.",
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "looma_engine_submit",
      "description": "Подать версию своего движка или расширения на ревью площадки. Основной "
@@ -378,8 +378,9 @@ TOOLS = [
          "engine_version": {"description": "номер одобренной версии движка автора или "
                                            "\"latest\""},
          "weights_version": {"description": "версия записи весов: номер закрепляет модель на "
-                                            "ней, \"latest\" — за свежим коммитом (по умолчанию "
-                                            "модель переходит на новый коммит сама)"},
+                                            "ней, \"latest\" переводит на свежую (на новый "
+                                            "коммит модель сама не переходит; вышедшую версию "
+                                            "показывает weights_update в looma_model_list)"},
          "fields": {"type": "object", "description": "поля движка: имя и значение; null "
                                                      "убирает поле"},
          "node": {"type": "string", "description": "свой узел для модели на движке автора; "
@@ -433,7 +434,7 @@ TOOLS = [
      "description": "Открыть редактор ComfyUI площадки в браузере человека: настоящий интерфейс "
                     "ComfyUI без своей видеокарты, инструмент Looma на витрине. Вход — учётной "
                     "записью витрины; в первый раз редактор попросит разрешить ему доступ к "
-                    "каталогу человека (черновики рецептов, весов и моделей и их публикация). "
+                    "каталогу человека (рецепты, веса и модели, вызовы черновиков рецептов, публикация). "
                     "«Запустить» кладёт граф версией рецепта вкладки и бесплатно зовёт её "
                     "черновиком, «Сохранить» — рецепт-граф, "
                     "меню Looma Float: «Опубликовать» (граф зовут по имени автор/граф, цена за "
@@ -547,10 +548,11 @@ TOOLS = [
          "action": {"type": "string", "enum": ["list", "show", "add", "try", "set", "copy",
                                                "model", "publish", "unpublish", "open", "close",
                                                "remove"],
-                    "description": "list (по умолчанию), show, add, try (add и сразу вызов "
-                                   "черновика; без base, engine, graph — вызов свежей версии "
-                                   "ref), set, copy, model, publish, unpublish, open, close, "
-                                   "remove"},
+                    "description": "list (по умолчанию), show, add (сохранить: по имени "
+                                   "отвечает последняя сохранённая версия), try (проба: версия "
+                                   "и сразу вызов черновика, ответ по имени не меняет; без base, "
+                                   "engine, graph — вызов свежей версии ref), set, copy, model, "
+                                   "publish, unpublish, open, close, remove"},
          "ref": {"type": "string", "description": "автор/рецепт или имя своего рецепта"},
          "name": {"type": "string", "description": "add: имя рецепта; copy: имя копии; model: "
                                                    "имя модели"},
@@ -571,6 +573,9 @@ TOOLS = [
          "files": {"type": "object", "description": "try у полей движка или графа: имя файла "
                                                     "→ путь"},
          "out": {"type": "string", "description": "try: файл или папка для ответа"},
+         "force": {"type": "boolean", "description": "remove: убрать и опубликованный рецепт "
+                                                     "(его зовут клиенты); только по слову "
+                                                     "автора, иначе сначала unpublish"},
          "price": {"type": "object", "description": "add, set: у настройки надбавка к "
                                                     "цене модели в копейках ({price_in, "
                                                     "price_out} за 1M токенов, price_image, "
@@ -690,15 +695,15 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "app": _app_prop(), "days": {"type": "integer", "default": 30}}, "required": ["app"]}},
     {"name": "looma_publish",
-     "description": "Опубликовать карточку сервиса в маркетплейсе: берутся разделы listing "
+     "description": "Опубликовать страницу сервиса в маркетплейсе: берутся разделы listing "
                     "и events (цены) из looma.yaml релиза на prod, версия уходит на "
-                    "модерацию. Только по просьбе пользователя — карточку увидят все.",
+                    "модерацию. Только по просьбе пользователя — страницу сервиса увидят все.",
      "inputSchema": {"type": "object", "properties": {"app": _app_prop()}, "required": ["app"]}},
     {"name": "looma_listing",
-     "description": "Карточка в маркетплейсе: в каталоге ли, что на модерации, причина отказа.",
+     "description": "Страница сервиса в маркетплейсе: в каталоге ли, что на модерации, причина отказа.",
      "inputSchema": {"type": "object", "properties": {"app": _app_prop()}, "required": ["app"]}},
     {"name": "looma_unpublish",
-     "description": "Снять карточку из каталога (вернуть — looma_publish, снова через "
+     "description": "Снять страницу сервиса из каталога (вернуть — looma_publish, снова через "
                     "модерацию). Только по просьбе пользователя.",
      "inputSchema": {"type": "object", "properties": {"app": _app_prop()}, "required": ["app"]}},
     {"name": "looma_destroy",
@@ -865,7 +870,12 @@ class Server:
                 return {"model": found[0]["id"], "builds": found[0].get("builds") or [],
                         "hint": "обычный вызов идёт на любую; закрепить одну: build в "
                                 "looma_call или в шаге gpu:"}
-            return {"builds": builds.list()}
+            code = [layer for layer in self.looma.engines.mine().get("layers") or []
+                    if not any(v.get("status") == "approved"
+                               for v in layer.get("versions") or [])]
+            return {"builds": builds.list(), "code": code,
+                    "hint": "builds: сборки площадки и авторов (движок с расширениями); code: "
+                            "свой код на ревью или отклонённый (looma_engine_submit)"}
         if action == "show":
             if not ref:
                 raise ops.OpError("show: нужен ref, автор/сборка")
@@ -937,7 +947,10 @@ class Server:
 
     def looma_engine_list(self):
         doc = self.looma.engines.mine()
-        return {"handle": doc.get("handle") or "", "engines": doc["layers"]}
+        return {"handle": doc.get("handle") or "", "engines": doc["layers"],
+                "moved": "списки движков и сборок теперь один: looma_build с action list "
+                         "(свой код на ревью там же, поле code); этот инструмент уйдёт в "
+                         "следующем выпуске kit"}
 
     def looma_engine_submit(self, directory: str = "", repo: str = "", commit: str = "",
                             path: str = "", extension: bool = False,
@@ -1249,7 +1262,7 @@ class Server:
                      repo: str = "", graph: str = "", description: str = "",
                      price: Optional[dict] = None, text: str = "",
                      input: Optional[dict] = None, files: Optional[dict] = None,  # noqa: A002
-                     out: str = "", own: bool = False):
+                     out: str = "", own: bool = False, force: bool = False):
         if action in ("", "list"):
             return self.looma.recipes.view()
         if action == "try" and not (base or engine or graph):
@@ -1273,7 +1286,8 @@ class Server:
                                           fields=fields, summary=summary, graph=found,
                                           description=described, price=price,
                                           build=build if base or found is not None else "",
-                                          own=own and found is not None)
+                                          own=own and found is not None,
+                                          trial=action == "try")
             if action == "try":
                 draft = f"{made['ref']}@{made['version']}"
                 return {"recipe": made["ref"], "version": made["version"], "draft": draft,
@@ -1315,7 +1329,7 @@ class Server:
         if action == "close":
             return self.looma.recipes.close(full)
         if action == "remove":
-            return self.looma.recipes.remove(full)
+            return self.looma.recipes.remove(full, force=bool(force))
         raise ops.OpError(f"action {action!r}: бывает list, show, add, try, set, copy, model, "
                           "publish, unpublish, open, close, remove")
 

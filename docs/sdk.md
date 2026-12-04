@@ -41,7 +41,7 @@ mp4 = looma.video("MiniMaxAI/MiniMax-H3", "A red fox in a snowy forest", quality
 
 | Метод | Что делает |
 |---|---|
-| `chat(model, messages=None, **params)` | ответ модели текстом (`build="…"` в `params` закрепляет сборку, так же у `chat_stream`, `image`, `video`). `messages` бывает строкой (одно сообщение пользователя) или списком сообщений в формате OpenAI. Остальные параметры как в OpenAI: `temperature`, `max_tokens` и другие. [Рецепт автора](own-models.md#call) с полями входа вызывают без сообщений: `chat("anna/contract-translator", input={"text": "…"})` |
+| `chat(model, messages=None, **params)` | ответ модели текстом (`build="…"` в `params` закрепляет сборку, так же у `chat_stream`, `image`, `video`). `messages` бывает строкой (одно сообщение пользователя) или списком сообщений в формате OpenAI. Остальные параметры как в OpenAI: `temperature`, `max_tokens` и другие. [Рецепт автора](recipes.md#call) с полями входа вызывают без сообщений: `chat("anna/contract-translator", input={"text": "…"})` |
 | `chat_stream(model, messages, **params)` | ответ кусками по мере генерации, для чатов, где текст печатается на глазах |
 | `chat_raw(model, messages, **params)` | ответ целиком, как его отдаёт API |
 | `image(model, prompt="", *, images=None, n=1, size=None, **params)` | список изображений PNG байтами. С `images` (файлы, байты, ссылки) правка по ним. Поля движка, например `seed` и `num_inference_steps`, передаются как есть |
@@ -50,12 +50,12 @@ mp4 = looma.video("MiniMaxAI/MiniMax-H3", "A red fox in a snowy forest", quality
 | `video(model, prompt="", *, seconds=5, wait=False, **params)` | задание на видео; с `wait=True` дождаться готового ролика. Поля как у `POST /v1/videos`: `quality`, `size`, `seed`, `conditions` и другие |
 | `run(model, path="/", *, method="POST", body=None, headers=None, wait=True, build="")` | вызов модели со своим API (движок автора, `автор/модель`): запрос уходит службе как есть, ответ `Answer` (`status`, `headers`, `content`, `text`, `json()`). `body`: байты, строка или объект (уйдёт JSON). С `wait=False` долгое вычисление: ответ `Job` |
 | `job(id)` | задание по номеру (`run_…`, `cmp_…`): `status`, `progress`, `refresh()`, `wait()`, `content()`, `save(путь)`, `cancel()`; выходы файлами (граф ComfyUI и другие службы с несколькими файлами): `outputs`, `output(номер)`, `save_outputs(папка)` |
-| `recipes.call(model, *, inputs=None, files=None, wait=True)` | черновик рецепта полей движка или графа ComfyUI заданием, `model` в виде `автор/рецепт@N` или `автор/рецепт@черновик`; ответ `Job` (`content()`, `outputs`, `save_outputs(папка)`). Черновик настройки зовут как модель: `chat("автор/рецепт@N", …)`. Раздел [Черновики](own-models.md#drafts) |
-| `compute(engine, *, recipe=None, recipe_ref="", inputs=None, files=None, wait=True)` | прежний вызов движка с рецептом в запросе, уйдёт в следующем выпуске kit (рецепт ложится черновиком рабочего рецепта `автор/run-<движок>`; вместо него `recipes.add` и `recipes.call`): рецепт в запросе на движке с `runs: true` ([Черновики полей движка](engines.md#runs)) или граф ComfyUI на `looma/comfyui` (`recipe={"graph": …, "weights": …}`, [черновик графа](own-models.md#comfyui-run)); в `files` имя и номер файла из `upload(путь)`; ответ `Job`, у ждущего готов `content()`, у ComfyUI ещё `save_outputs(папка)`. Токеном сервиса: только движки из раздела [compute](../skills/looma-port/references/manifest.md#compute), за счёт автора сервиса, без `files` |
+| `recipes.call(model, *, inputs=None, files=None, wait=True)` | черновик рецепта полей движка или графа ComfyUI заданием, `model` в виде `автор/рецепт@N` или `автор/рецепт@черновик`; ответ `Job` (`content()`, `outputs`, `save_outputs(папка)`). Черновик настройки зовут как модель: `chat("автор/рецепт@N", …)`. Раздел [Черновики](recipes.md#drafts) |
+| `compute(engine, *, recipe=None, recipe_ref="", inputs=None, files=None, wait=True)` | прежний вызов движка с рецептом в запросе, уйдёт в следующем выпуске kit (рецепт ложится черновиком рабочего рецепта `автор/run-<движок>`; вместо него `recipes.add` и `recipes.call`): рецепт в запросе на движке с `runs: true` ([Черновики полей движка](engines.md#runs)) или граф ComfyUI на `looma/comfyui` (`recipe={"graph": …, "weights": …}`, [черновик графа](recipes.md#comfyui-run)); в `files` имя и номер файла из `upload(путь)`; ответ `Job`, у ждущего готов `content()`, у ComfyUI ещё `save_outputs(папка)`. Токеном сервиса: только движки из раздела [compute](../skills/looma-port/references/manifest.md#compute), за счёт автора сервиса, без `files` |
 | `upload(path, purpose="input")` | положить файл в хранилище площадки (`/v1/files`): ответ с номером `id` |
 | `income(period="month")` | доход автора: сервисы, свои модели, доли движков, узлы (ключом автора, не токеном сервиса) |
 | `models(query="")` | модели каталога; `query` — имя, прежнее имя или адрес весов (`Qwen/Qwen3-8B`): так ищут модель до того, как заводить свою |
-| `builds` | сборки: `list()`, `get(ref)`, `add(name, engine=…, extensions=[…], summary=, cards=, surcharge=)`, `update(ref, summary=, cards=, surcharge=)`, `attach(model, build, own=False, name="")`, `detach(id)` (номер строки сборки: `id` из ответа `attach` или из `builds` своей модели). Раздел [Сборки](own-models.md#builds) |
+| `builds` | сборки: `list()`, `get(ref)`, `add(name, engine=…, extensions=[…], summary=, cards=, surcharge=)`, `update(ref, summary=, cards=, surcharge=)`, `attach(model, build, own=False, name="")`, `detach(id)` (номер строки сборки: `id` из ответа `attach` или из `builds` своей модели). Раздел [Сборки](builds.md#builds) |
 | `hf_accounts()`, `hf_forget(name)` | подтверждённые аккаунты HuggingFace (`{enabled, accounts, login_url}`) и снять подтверждение; модели на их весах принадлежат автору |
 | `for_client(client)` | копия `Looma` с тем же ключом и адресом; её вызовы моделей записываются на клиента каталога |
 | `for_person(key)` | копия `Looma` с токеном сервиса и ключом человека: её `recipes`, `weights` и `entries` действуют в каталоге человека ([Действия в каталоге человека](#person)) |
@@ -68,7 +68,7 @@ mp4 = looma.video("MiniMaxAI/MiniMax-H3", "A red fox in a snowy forest", quality
 любого вызова (`chat(…, build="bob/v100")`, у `run` заголовок `X-Looma-Build`)
 закрепляет сборку: ответит только она. Закрепляют, только когда сервису нужно поведение
 именно этой сборки; то же в манифесте: `build` в шаге `gpu:` ([Закрепить
-сборку](own-models.md#builds-pin)).
+сборку](builds.md#builds-pin)).
 
 ## Клиенты каталога
 
@@ -93,7 +93,7 @@ events:
 ```
 
 `charge` записывает событие на клиента, а если у события есть цена, то и расход
-клиента, и доход автора; `quantity` умножает цену. Цена берётся из одобренной карточки:
+клиента, и доход автора; `quantity` умножает цену. Цена берётся из одобренной страницы сервиса:
 новая цена действует после `looma publish` и модерации. Пополнений и выплат пока нет,
 поэтому `charge` не отказывает из-за баланса. С `id="…"` повтор не запишется дважды. Так
 делают шаблоны `assistant` и `video-studio`.
@@ -110,12 +110,12 @@ events:
 
 `access: clients` в `looma.yaml` открывает сервис только клиентам. Посетителя без входа
 шлюз сам отправляет войти в каталог: человеку показывает страницу со ссылкой, программе
-отвечает `401`. В запросах через шлюз `client_of` тогда не `None`. На карточке витрина
+отвечает `401`. В запросах через шлюз `client_of` тогда не `None`. На странице сервиса витрина
 пишет «Доступ: после входа». По умолчанию `access: public`: сервис открыт всем.
 
 ### Каналы
 
-Кроме веба, сервис может объявить каналы в разделе `channels`. Они видны на карточке в
+Кроме веба, сервис может объявить каналы в разделе `channels`. Они видны на странице сервиса в
 каталоге.
 
 ```yaml

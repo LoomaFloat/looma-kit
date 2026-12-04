@@ -45,8 +45,8 @@
 2. Затем `looma validate` и `looma deploy` в `.looma/project`: релиз встанет на staging.
 3. Проверьте staging: `looma check --env staging`. При ошибке смотрите `looma logs --env staging`.
 4. Переведите релиз на prod: `looma promote`. Откат: `looma rollback`.
-5. Карточка в каталоге: заполните раздел `listing` и цены в `events` в looma.yaml, затем
-   `looma publish` отправит карточку и цены на модерацию.
+5. Страница сервиса в каталоге: заполните раздел `listing` и цены в `events` в looma.yaml, затем
+   `looma publish` отправит страницу сервиса и цены на модерацию.
 
 ## Проверено
 

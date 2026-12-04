@@ -149,7 +149,7 @@ def test_agent_adds_prices_and_publishes_an_own_model(session):
                          preset={"system": "Ты переводчик."})
     assert error and "теперь рецепт" in text, "настройку заводят рецептом"
     error, text = s.tool("looma_model_add", name="translate", base="chat-model")
-    assert error and "Одно из" in text
+    assert error and "что добавить?" in text
 
     error, made = s.tool("looma_model_add", name="translate", repo="anna/qwen-legal",
                          handle="anna", summary="Перевод договоров")

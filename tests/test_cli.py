@@ -780,7 +780,7 @@ def test_comfyui_graph_from_inspect_to_a_model(api, capsys, tmp_path):
     assert made["recipe"]["engine"] == "comfyui" and "description" in made["recipe"]
     code, _out, err = run(capsys, "model", "add", "x", "--from", str(described),
                           "--repo", "anna/w")
-    assert code == 1 and "описание графа" in err
+    assert code == 1 and "описание вызова" in err
 
     changed = {**GRAPH, "6": {**GRAPH["6"], "inputs": {**GRAPH["6"]["inputs"], "text": "пёс"}}}
     graph.write_text(json.dumps(changed), encoding="utf-8")
@@ -960,10 +960,10 @@ def test_submitted_node_set_goes_into_the_graph_description(api, capsys, tmp_pat
         "comfyui:\n  nodes: [A]\n", encoding="utf-8")
     code, out, err = run(capsys, "engine", "submit", str(folder), "--extension")
     assert code == 0, err
-    assert "extensions: [anna/kjnodes]" in out and "--engine" not in out
+    assert "--ext anna/kjnodes" in out and "looma/comfyui" in out
     code, out, err = run(capsys, "engine", "try", str(folder))
     assert code == 0, err
-    assert "без ревью" in out and "extensions: [anna/kjnodes]" in out
+    assert "без ревью" in out and "--ext anna/kjnodes" in out
 
 
 def test_node_set_folder_may_be_bigger_than_an_engine(tmp_path, monkeypatch):
@@ -1149,7 +1149,7 @@ def test_access_lists_and_revokes_service_accesses(api, capsys):
     login(base, capsys)
     code, out, err = run(capsys, "access")
     assert code == 0, err
-    assert "Куратор рецептов (curator): черновики в каталоге" in out and "revoke" in out
+    assert "Куратор рецептов (curator): рецепты, веса и модели в каталоге" in out and "revoke" in out
     code, _out, err = run(capsys, "access", "revoke")
     assert code == 1 and "номер" in err
     code, out, err = run(capsys, "access", "revoke", "7")

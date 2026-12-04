@@ -292,6 +292,16 @@ def _model_lines(entry: dict) -> list:
                          "не поднимется")
         if row.get("repo"):
             lines.append(f"  веса: {row['repo']}")
+        costly = [b.get("label") if b.get("personal") else b.get("build")
+                  for b in entry.get("builds") or [] if b.get("costly")]
+        if costly:
+            lines.append(f"  сборки дороже цены модели: {', '.join(costly)}; разницу с каждого "
+                         "вызова на них платите вы (поднимите цену или отцепите: "
+                         "`looma build detach`)")
+        fresh = (entry.get("weights_update") or {}).get("version")
+        if fresh:
+            lines.append(f"  вышла версия {fresh} весов: `looma model set {row['name']} "
+                         "--weights-version latest`")
         if (entry.get("recipe") or {}).get("adapter"):
             lines.append(f"  адаптер: {entry['recipe']['adapter']}")
         replicas = row["replicas"]
@@ -644,7 +654,8 @@ def cmd_recipe(args) -> None:
                                      description=described,
                                      price=({} if args.free else ops.price_of(args.price))
                                      if (args.price or args.free) else None,
-                                     build=args.build or "", own=bool(args.own))
+                                     build=args.build or "", own=bool(args.own),
+                                     trial=action == "try")
             call = made.get("call") or {}
             if action == "try":
                 draft = f"{made['ref']}@{made['version']}"
@@ -784,7 +795,7 @@ def cmd_recipe(args) -> None:
             say(f"{doc['ref']}: содержимое видите только вы; копии других авторов остаются у них")
             return
         if action == "rm":
-            gone = looma.recipes.remove(full)
+            gone = looma.recipes.remove(full, force=bool(getattr(args, "force", False)))
             say(f"{gone['ref']} убран: по имени больше не отвечает"
                 + (f"; модели на нём ({gone['used_by']}) работают дальше"
                    if gone.get("used_by") else ""))
@@ -987,6 +998,10 @@ def cmd_engine(args) -> None:
     action, name = args.action, args.name
     try:
         if action == "list":
+            # Списки сведены в один (решение владельца 03.12.2026): движок это
+            # сборка без расширений. Подсказка на один выпуск kit.
+            print("списки движков и сборок теперь один: `looma build list` (свой код на ревью "
+                  "там же)", file=sys.stderr)
             doc = looma.engines.mine()
             if not doc["layers"]:
                 say("своих движков нет. На своих узлах без ревью: `looma engine try <папка>`; "
@@ -1142,12 +1157,23 @@ def cmd_build(args) -> None:
                     f"`looma call {model['id']} --build <сборка>` или build: в шаге gpu:")
                 return
             rows = looma.builds.list()
+            # Свой код (движки и расширения), который ещё не стал сборкой:
+            # на ревью, отклонённый — один список вместо двух.
+            code = [layer for layer in looma.engines.mine().get("layers") or []
+                    if not any(v.get("status") == "approved" for v in layer.get("versions") or [])]
             if args.json:
-                return say(json.dumps(rows, ensure_ascii=False, indent=2))
+                return say(json.dumps({"builds": rows, "code": code}, ensure_ascii=False,
+                                      indent=2))
             for row in rows:
                 say(ops.build_line(row))
+            if code:
+                say("свой код, ещё не сборка:")
+                for layer in code:
+                    for line in ops.layer_lines(layer):
+                        say("  " + line)
             say("подробно: `looma build show <сборка>`; свою из движка и расширений: "
-                "`looma build add <имя> --engine <движок> --ext <автор/набор>`")
+                "`looma build add <имя> --engine <движок> --ext <автор/набор>`; свой код: "
+                "`looma engine submit <папка>`")
             return
         if not ref:
             raise Stop(f"какая сборка? looma build {action} "
@@ -1247,12 +1273,13 @@ def cmd_model(args) -> None:
             if not name:
                 say(f"имя автора: {known}" if known else
                     "имя автора не задано: `looma model name <имя>`. С него начинаются имена "
-                    "моделей, задаётся один раз")
+                    "рецептов, сборок и своих весов (`автор/имя`), задаётся один раз")
             elif known:
                 raise Stop(f"имя автора уже задано: {known}. Оно не меняется")
             else:
                 looma.entries.set_handle(name)
-                say(f"имя автора: {name}. Модели будут зваться {name}/<имя>")
+                say(f"имя автора: {name}. Рецепты, сборки и свои веса будут зваться {name}/<имя>; "
+                    "модель на весах HuggingFace зовётся адресом весов")
         elif action == "adapters":
             rows = looma.entries.adapters()
             if not rows:
@@ -1377,7 +1404,7 @@ def cmd_model(args) -> None:
                     changes["fields"] = {key: (None if value == "" else value)
                                          for key, value in ops.recipe_of(args.set).items()}
                 if not changes:
-                    raise Stop("что поменять? --summary, --price, --free, --preset, --always, "
+                    raise Stop("что поменять? --summary, --price, --free, --always, "
                                "--sleep, --own, --network, --node, --engine-version, "
                                "--weights-version или --from")
                 entry = looma.entries.update(entry["id"], changes)
@@ -1485,10 +1512,28 @@ def cmd_call(args) -> None:
             return _draft_call(looma, model, args)
         except (LoomaError, ops.OpError) as exc:
             raise Stop(str(exc)) from None
+    if model.strip().lower() == "comfyui":
+        raise Stop("comfyui это модель площадки, на которой считаются рецепты-графы: её саму "
+                   "не зовут. Зовите рецепт-граф по имени (`looma call автор/рецепт \"описание\"`), "
+                   "свой граф пробуйте `looma recipe try <имя> --from описание.comfy.yaml`")
     # Поля входа рецепта (`input`): запрос соберётся по его шаблону.
     fields = ops.recipe_of(args.input) if getattr(args, "input", None) else None
     # Закреплённая сборка модели (шаг 5): ответит только она.
     pin = {"build": args.build} if getattr(args, "build", None) else {}
+    if args.image is None and args.video is None and args.path is None \
+            and args.data is None and not args.data_file and not args.wait_not:
+        # Без флагов: род модели из каталога. Рецепт-граф делает изображение,
+        # видео или отвечает своим API, а не чатом.
+        kind = _kind_of(looma, model)
+        if kind == "image":
+            args.image = args.text or ""
+        elif kind == "video":
+            args.video = args.text or ""
+        elif kind == "api":
+            args.path = "/"
+            if fields is not None:
+                args.data = json.dumps(fields, ensure_ascii=False)
+                fields = None
     if args.image is not None:
         pngs = looma.image(model, args.image, images=args.source or None,
                            **({"input": fields} if fields else {}), **pin)
@@ -1529,17 +1574,30 @@ def cmd_call(args) -> None:
     say("")
 
 
+def _kind_of(looma, model: str) -> str:
+    """Род модели или рецепта из каталога: chat, image, video, api; пусто —
+    не нашли (тогда чат, как раньше)."""
+    try:
+        found = looma.models(model)
+    except LoomaError:
+        return ""
+    exact = [m for m in found if str(m.get("id") or "").lower() == model.lower()]
+    return str((exact or found or [{}])[0].get("kind") or "")
+
+
 def _how_to_use(made: dict) -> str:
-    """Как взять движок или расширение в модель. Движок называют при заведении модели,
-    расширение подключают полем extensions, набор узлов ComfyUI пишут в
-    описание графа (`looma comfy inspect` подставляет его сам)."""
+    """Как взять движок или расширение: движок сам сборка, расширение входит в
+    сборку вместе с движком, набор узлов ComfyUI берёт рецепт-граф
+    (`looma comfy inspect` подставляет его сам)."""
     ref = made["ref"]
     if made.get("kind") != "extension":
-        return f"берут в модель: `looma model add <имя> --engine {ref}`"
+        return (f"это сборка {ref}: модель на ней `looma model add <имя> --engine {ref}`, "
+                f"к модели сети `looma build attach <модель> {ref}`")
     if any(v.get("extends") == COMFYUI_ENGINE for v in made.get("versions") or []):
-        return (f"подключают в описании модели ComfyUI: `extensions: [{ref}]`. "
-                "`looma comfy inspect` подставляет нужные наборы сам")
-    return f"подключают в модель полем extensions: `{ref}`"
+        return (f"входит в сборку ComfyUI: `looma build add <имя> --engine looma/comfyui "
+                f"--ext {ref}`, рецепт-граф закрепляют за ней (`--build`). `looma comfy "
+                "inspect` подставляет открытые наборы сам")
+    return f"входит в сборку с движком: `looma build add <имя> --engine <движок> --ext {ref}`"
 
 
 def _video_suffix(data: bytes) -> str:
@@ -1570,8 +1628,13 @@ def cmd_job(args) -> None:
             job.refresh()
     for line in ops.job_lines(job.doc):
         say(line)
-    if args.out and (job.doc.get("result") or {}).get("url"):
-        _write_or_say(job.content(), args.out)
+    result = job.doc.get("result") or {}
+    if args.out and result.get("outputs"):
+        # Выходы графа и движка файлами: в папку `--out`.
+        for path in job.save_outputs(Path(args.out)):
+            say(f"  {path}")
+    elif args.out and result.get("url"):
+        _write_or_say(job.content(), args.out, result.get("content_type") or "")
 
 
 def cmd_income(args) -> None:
@@ -1850,7 +1913,7 @@ def cmd_publish(args) -> None:
     looma = _looma(args)
     name = _app_name(args)
     doc = looma.apps.publish(name)
-    say(f"{name}: карточка и цены из релиза на prod отправлены на модерацию, "
+    say(f"{name}: страница сервиса и цены из релиза на prod отправлены на модерацию, "
         f"версия {doc['pending']}")
     say("ответ модератора покажет `looma listing`")
 
@@ -2020,8 +2083,8 @@ def parser() -> argparse.ArgumentParser:
                         "с @версией; вместо --repo")
     p.add_argument("--engine", help="add, check: движок (по умолчанию torch)")
     p.add_argument("--recipe", metavar="автор/рецепт",
-                   help="add: своя модель из своего рецепта полей движка или графа "
-                        "(`looma recipe`)")
+                   help="add: своя модель из своего рецепта полей движка (`looma recipe`); "
+                        "настройку и граф моделью не делают, их зовут по имени")
     p.add_argument("--set", action="append", metavar="имя=значение",
                    help="add, check, set: параметр движка, можно несколько раз (stages=2); "
                         "у set пустое значение убирает поле")
@@ -2141,6 +2204,8 @@ def parser() -> argparse.ArgumentParser:
                         "(единицы in, out, image, second); у графа ComfyUI цена за вызов, "
                         "call=3")
     p.add_argument("--free", action="store_true", help="set: без надбавки (у графа бесплатно)")
+    p.add_argument("--force", action="store_true",
+                   help="rm: убрать и опубликованный рецепт (его зовут клиенты)")
     p.add_argument("--text", help="try у настройки: сообщение для чата или промпт изображения")
     p.add_argument("--input", action="append", metavar="поле=значение",
                    help="try: поле входа настройки или вход движка, можно несколько раз")
@@ -2336,11 +2401,11 @@ def parser() -> argparse.ArgumentParser:
                 app=True)
     p.add_argument("--days", type=int, default=30, help="за сколько дней (до 90)")
     command("publish", cmd_publish,
-            "отправить в маркетплейс карточку и цены из релиза на prod (через модерацию)",
+            "отправить в маркетплейс страницу сервиса и цены из релиза на prod (через модерацию)",
             app=True)
-    command("listing", cmd_listing, "карточка в маркетплейсе: в каталоге, на модерации, отказ",
+    command("listing", cmd_listing, "страница сервиса в маркетплейсе: в каталоге, на модерации, отказ",
             app=True)
-    command("unpublish", cmd_unpublish, "снять карточку из каталога", app=True)
+    command("unpublish", cmd_unpublish, "снять страницу сервиса из каталога", app=True)
 
     p = command("mcp", cmd_mcp, "MCP-сервер для Claude Code, Cursor и других агентов (stdio)")
     p.add_argument("--print-config", action="store_true", help="как подключить к агенту")

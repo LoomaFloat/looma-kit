@@ -397,6 +397,9 @@ def entry_row(entry: dict) -> dict:
             row["node"] = entry["recipe"]["own_node"]
         if entry.get("engine_update"):
             row["engine_update"] = entry["engine_update"]
+        if entry.get("weights_update"):
+            # Вышла новая версия весов: модель сама на неё не переходит.
+            row["weights_update"] = entry["weights_update"]
     for name in ("note", "review_note"):
         if entry.get(name):
             row[name] = entry[name]
@@ -499,7 +502,7 @@ def entry_payload(*, name: str, repo: str = "", engine: str = "", recipe: Option
                          "--repo, --base и --from с ним не нужны")
     if comfy is not None:
         if repo or base or adapter or preset is not None or node or engine not in ("", "comfyui"):
-            raise EntryError("модель на ComfyUI задаёт описание графа (--from файл.comfy.yaml): "
+            raise EntryError("граф ComfyUI задаёт описание вызова (--from файл.comfy.yaml): "
                              "repo, base, adapter, preset и свой движок с ним не нужны")
         payload = {"name": name, **({"summary": summary} if summary else {}),
                    "min_replicas": 1 if always else 0, "max_replicas": 1,
@@ -512,9 +515,10 @@ def entry_payload(*, name: str, repo: str = "", engine: str = "", recipe: Option
     if preset is not None:
         raise EntryError(PRESET_MOVED)
     if sum(chosen) != 1 or (base and repo):
-        raise EntryError("что добавить? Одно из четырёх: --weights автор/веса или --repo "
-                         "владелец/модель (свои веса), --base модель --adapter адаптер, --base "
-                         "модель --preset файл.json, --from описание.comfy.yaml (граф ComfyUI)")
+        raise EntryError("что добавить? --repo владелец/модель или --weights запись (веса "
+                         "HuggingFace), --base модель --adapter адаптер или --engine "
+                         "автор/движок. Настройка поверх модели и граф ComfyUI это рецепты: "
+                         "`looma recipe add`")
     payload = {"name": name}
     if summary:
         payload["summary"] = summary
@@ -567,7 +571,7 @@ def read_graph(path) -> dict:
 
 
 def read_comfy(path) -> dict:
-    """Описание модели на ComfyUI (`*.comfy.yaml`) и граф, на который оно
+    """Описание вызова рецепта-графа (`*.comfy.yaml`) и граф, на который оно
     ссылается: `{"engine": "comfyui", "description": текст, "graph": граф}`.
     Описание разбирает площадка; здесь из него берётся только путь к графу."""
     path = Path(path)
@@ -584,7 +588,7 @@ def read_comfy(path) -> dict:
 
 
 def read_comfy_text(path) -> str:
-    """Текст описания модели на ComfyUI: из него вызову нужны веса."""
+    """Текст описания вызова рецепта-графа: из него вызову нужны веса."""
     path = Path(path)
     try:
         return path.read_text(encoding="utf-8")
@@ -603,13 +607,14 @@ def _flow(value) -> str:
 
 
 def comfy_yaml(report: dict, graph_file: str) -> str:
-    """Черновик описания модели из разбора графа (`looma comfy inspect --write`)."""
+    """Описание вызова рецепта-графа из разбора графа (`looma comfy inspect --write`)."""
     draft = report.get("draft") or {}
-    lines = ["# Описание модели на ComfyUI для Looma Float (looma comfy inspect).",
+    lines = ["# Описание вызова рецепта-графа ComfyUI для Looma Float (looma comfy inspect).",
              "# Проверьте выход и входы. Файлы из ваших записей весов и общего списка уже",
              "# названы записью (entry). У весов с пустым repo назовите открытый репозиторий",
              "# HuggingFace и файл в safetensors: такой файл станет вашей записью весов.",
-             "# Добавить: looma model add <имя> --from <этот файл>",
+             "# Попробовать: looma recipe try <имя> --from <этот файл>",
+             "# Сохранить рецептом: looma recipe add <имя> --from <этот файл>",
              f"graph: {_flow(graph_file)}"]
     if draft.get("extensions"):
         lines.append("# наборы узлов площадки, которыми граф пользуется")
@@ -1022,7 +1027,8 @@ def made_text(item: dict) -> str:
 
 
 #: Права сервиса в каталоге человека коротко (`looma access`).
-RIGHTS_SHORT = {"catalog.draft": "черновики в каталоге", "catalog.publish": "публикация записей"}
+RIGHTS_SHORT = {"catalog.draft": "рецепты, веса и модели в каталоге, вызовы черновиков",
+                "catalog.publish": "публикация записей"}
 
 
 def access_lines(rows: list) -> list:
@@ -1384,6 +1390,17 @@ def find_layer(looma: Looma, name: str) -> dict:
 def find_entry(looma: Looma, name: str) -> dict:
     entry = looma.entries.find(name)
     if entry is None:
+        # Настройка, заведённая моделью до перехода, теперь рецепт с тем же
+        # именем: цена, публикация и удаление у него.
+        try:
+            recipe = looma.recipes.get(name) if "/" in str(name) else None
+        except LoomaError:
+            recipe = None
+        if recipe and recipe.get("mine"):
+            ref = recipe.get("ref") or name
+            raise EntryError(f"{ref} теперь рецепт, а не модель: цена `looma recipe set {ref} "
+                             f"--price …`, публикация `looma recipe publish {ref}`, убрать "
+                             f"`looma recipe rm {ref}`")
         raise EntryError(f"модели {name!r} у вас нет: `looma model list` покажет свои")
     return entry
 

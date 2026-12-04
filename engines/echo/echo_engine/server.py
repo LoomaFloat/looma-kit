@@ -11,9 +11,9 @@
 - имя модели приходит в `LOOMA_MODEL_ID`, веса (если запись их называет) в
   `LOOMA_MODEL`, поля рецепта одним JSON в `LOOMA_ENGINE_OPTIONS`, пакеты
   расширений списком в `LOOMA_EXTENSIONS`;
-- рецепт в запросе (`runs: true` в манифесте): `POST /v1/runs` с JSON
+- черновик рецепта полей (`runs: true` в манифесте): `POST /v1/runs` с JSON
   `{"recipe": поля, "inputs": входы}`. Поля уже проверены площадкой по схеме
-  `fields`. Ответ любой: он и есть результат прогона. Долгое вычисление
+  `fields`. Ответ любой: он и есть результат вызова черновика. Долгое вычисление
   отвечает 202 с адресом в `Location` и потом готовым ответом по нему.
 
     LOOMA_SERVE_PORT=8000 python -m echo_engine.server
@@ -50,7 +50,7 @@ def tokens(text: str) -> int:
 
 
 def echo(said: str, options: dict) -> str:
-    """Ответ по полям рецепта: из записи модели или из прогона."""
+    """Ответ по полям рецепта: из модели или из вызова черновика."""
     text = " ".join([said] * int(options.get("repeat") or 1))
     if options.get("tone") == "loud":
         text = text.upper()

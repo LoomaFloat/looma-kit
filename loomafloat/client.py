@@ -228,7 +228,12 @@ class Job:
         """Тело итогового ответа службы (ждёт, если задание ещё идёт)."""
         if self.status not in self.DONE:
             self.wait()
-        return self.looma.download(f"/v1/jobs/{_q(self.id)}/content")
+        # Изображение и видео отдаются своим адресом (`result.url`), ответ
+        # службы — `/v1/jobs/{id}/content`.
+        url = (self.doc.get("result") or {}).get("url") or ""
+        where = url if self.doc.get("type") in ("image", "video") and url \
+            else f"/v1/jobs/{_q(self.id)}/content"
+        return self.looma.download(where)
 
     def save(self, path: Union[str, Path]) -> Path:
         target = Path(path)
@@ -907,14 +912,18 @@ class Recipes:
     def add(self, name: str, *, base: str = "", preset: Optional[dict] = None,
             engine: str = "", fields: Optional[dict] = None, summary: str = "",
             graph: Optional[dict] = None, description: str = "",
-            price: Optional[dict] = None, build: str = "", own: bool = False) -> dict:
+            price: Optional[dict] = None, build: str = "", own: bool = False,
+            trial: bool = False) -> dict:
         """Завести рецепт или новую версию своего: настройка (`base`, `preset`,
         по желанию надбавка `price` в копейках и закреплённая сборка модели
         `build`), поля движка автора (`engine`, `fields`) или граф ComfyUI
         (`graph` в API-формате и по желанию `description`, текст описания
         `*.comfy.yaml`; `build` — сборка ComfyUI с наборами узлов вне общей
-        сборки, `own` — считать на своих узлах автора)."""
+        сборки, `own` — считать на своих узлах автора). `trial` — проба: версию
+        зовут черновиком, по имени рецепт отвечает последней сохранённой."""
         body: dict = {"name": name}
+        if trial:
+            body["trial"] = True
         if base:
             body.update(kind="preset", base=base, preset=preset or {})
             if build:
@@ -979,10 +988,12 @@ class Recipes:
         """Закрыть рецепт для авторов: содержимое снова видит только автор."""
         return send_json("POST", self._url(ref, "/close"), {}, key=self.looma.key)
 
-    def remove(self, ref: str) -> dict:
+    def remove(self, ref: str, *, force: bool = False) -> dict:
         """Убрать рецепт. По имени он больше не отвечает; модели из рецептов
-        полей работают дальше."""
-        return send_json("DELETE", self._url(ref), key=self.looma.key)
+        полей работают дальше. Опубликованный — только с `force`: его зовут
+        клиенты."""
+        return send_json("DELETE", self._url(ref) + ("?force=true" if force else ""),
+                         key=self.looma.key)
 
     def call(self, model: str, *, inputs: Optional[dict] = None,
              files: Optional[Dict[str, str]] = None, wait: bool = True, poll_s: float = 2.0,
