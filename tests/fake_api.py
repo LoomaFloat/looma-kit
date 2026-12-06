@@ -93,7 +93,7 @@ def make_handler(state: State):
                 if self.headers.get("Authorization"):
                     return self._error(400, "хранилище не берёт ключ API")
                 return self._send(200, raw=MP4, kind="video/mp4")
-            if path.startswith(("/files/run_", "/files/cmp_")):  # файлы прогонов там же
+            if path.startswith(("/files/run_", "/files/cmp_")):  # файлы заданий там же
                 if self.headers.get("Authorization"):
                     return self._error(400, "хранилище не берёт ключ API")
                 return self._send(200, raw=b"PNG:" + path.encode(), kind="image/png")
@@ -145,27 +145,28 @@ def make_handler(state: State):
                 if doc.get("preset") is not None:
                     return self._error(409, "настройка поверх модели теперь рецепт: его заводят "
                                             "командой looma recipe add <имя> --base … --preset …")
+                if doc.get("graph") is not None or doc.get("engine") == "comfyui":
+                    # Граф ComfyUI нигде не модель (часть 5 очистки): отказ любому.
+                    return self._error(409, "граф ComfyUI заводят рецептом: looma recipe add "
+                                            "<имя> --from описание.comfy.yaml")
                 picked = (state.__dict__.get("recipes") or {}).get(str(doc.get("recipe") or ""))
                 if picked and picked.get("kind") == "preset":
                     return self._error(409, f"{picked['ref']} — рецепт-настройка: моделью его "
                                             f"делать не нужно, его зовут по имени {picked['ref']}")
-                light = False
-                recipe = {} if light else {k: v for k, v in doc.items() if k not in (
+                recipe = {k: v for k, v in doc.items() if k not in (
                     "name", "summary", "base", "preset", "min_replicas", "max_replicas",
                     "contours")}
                 if doc.get("adapter"):
                     recipe = {"repo": "Qwen/Qwen3-0.6B", "adapter": "adp-1"}
+                # Ответ модели без `form` и `base_id` (часть 3 очистки).
                 entry = {"id": len(state.entries) + 1, "label": f"{state.handle}/{doc['name']}",
-                         "form": "light" if light else "heavy", "recipe": recipe,
-                         "status": "ready" if light else "cold", "replicas": [],
+                         "recipe": recipe, "status": "cold", "replicas": [],
                          "min_replicas": doc.get("min_replicas", 0),
                          "max_replicas": doc.get("max_replicas", 1), "price": {},
                          "summary": doc.get("summary", ""), "visibility": "private",
                          "review": "", "review_note": "", "note": "",
-                         "passport": {"kind": "text", "form": "light" if light else "heavy",
+                         "passport": {"kind": "text",
                                       "contours": doc.get("contours") or ["platform", "open"]}}
-                if light:
-                    entry.update(base=doc["base"], preset=doc["preset"])
                 state.entries.append(entry)
                 return self._send(200, entry)
             entry = next((e for e in state.entries if str(e["id"]) == parts[0]), None)
@@ -179,20 +180,12 @@ def make_handler(state: State):
             elif parts[1:] == ["unpublish"]:
                 entry.update(review="", visibility="private")
             else:
-                if "preset" in doc and entry["form"] != "light":
-                    return self._error(400, "preset есть только у настройки поверх модели")
+                if "preset" in doc:
+                    return self._error(400, "preset есть только у рецепта-настройки")
+                if "graph" in doc or "description" in doc:
+                    return self._error(400, "граф ComfyUI не модель: правят рецепт-граф")
                 entry.update({k: v for k, v in doc.items() if k in (
-                    "price", "summary", "preset", "min_replicas", "max_replicas")})
-                if "graph" in doc:
-                    state.regraphs = getattr(state, "regraphs", []) + [doc]
-                    if entry.get("visibility") == "public":
-                        # Правка опубликованной модели ждёт проверки площадки.
-                        entry.update(review="pending", pending={
-                            "status": "pending", "changes": ["graph"],
-                            "recipe_ref": f"{entry['label']}@2"})
-                    else:
-                        entry["recipe"] = {**entry["recipe"], "revision":
-                                           int(entry["recipe"].get("revision") or 0) + 1}
+                    "price", "summary", "min_replicas", "max_replicas")})
                 if "contours" in doc:
                     entry["passport"]["contours"] = doc["contours"] or ["platform", "open"]
             return self._send(200, entry)
@@ -341,6 +334,14 @@ def make_handler(state: State):
                               headers={"X-Looma-Units": "3"})
 
         def _dispatch(self, method, path, query, body):
+            if path == "/v1/runs" or path.startswith(("/v1/runs/", "/api/comfyui/runs")):
+                # Прежние адреса убраны с kit 0.10.0: площадка отвечает 410 с
+                # подсказкой обновить kit.
+                state.gone = getattr(state, "gone", []) + [(method, path)]
+                return self._send(410, {"error": {
+                    "message": "прежний адрес убран: обновите kit (uv tool install --force "
+                               "\"git+https://github.com/LoomaFloat/looma-kit\")",
+                    "type": "gone"}})
             if path == "/api/nodes" or path.startswith("/api/nodes/"):
                 return self._nodes(method, path, body)
             if path.startswith("/v1/jobs/cmp_"):
@@ -349,16 +350,24 @@ def make_handler(state: State):
                 item = runs.get(run_id)
                 if item is None:
                     return self._error(404, "нет")
+                if path.endswith("/graph"):
+                    # Граф черновика ComfyUI, как его прислали.
+                    found = state.__dict__.get("run_graphs", {}).get(run_id)
+                    return self._send(200, found) if found else \
+                        self._error(404, f"у задания {run_id} нет графа ComfyUI")
                 if item.get("comfy"):
                     return self._comfy_job(method, path, item)
                 if path.endswith("/content"):
                     out = json.dumps({"output": "ПРИВЕТ"}, ensure_ascii=False).encode()
                     return self._send(200, raw=out, kind="application/json")
+                if method == "DELETE":
+                    item.update(status="cancelled", error="снято клиентом")
+                    return self._send(200, self._public(item))
                 item["polls"] += 1
                 if item["polls"] >= 2:
                     item.update(status="succeeded", result={
                         "status": 200, "bytes": 20, "content_type": "application/json",
-                        "url": f"/v1/runs/{run_id}/content"})
+                        "url": f"/v1/jobs/{run_id}/content"})
                 else:
                     item["status"] = "running"
                 return self._send(200, {k: v for k, v in item.items()
@@ -454,12 +463,8 @@ def make_handler(state: State):
                 return self._layers(method, path, body)
             if path == "/api/comfyui/extensions":
                 return self._send(200, {"extensions": [COMFY_SET]})
-            if path == "/api/comfyui/runs" or path.startswith("/api/comfyui/runs/"):
-                return self._runs(method, path, query, body)
             if path == "/api/comfyui/editor" and method == "POST":
                 return self._send(200, {"url": "https://comfyui.apps.example.ru/"})
-            if path == "/api/comfyui/weights" or path.startswith("/api/comfyui/weights/"):
-                return self._editor_weights(method, path, body)
             if path == "/api/weights" or path.startswith("/api/weights/"):
                 return self._weights(method, path, body)
             if path == "/api/recipes" or path.startswith("/api/recipes/"):
@@ -481,22 +486,6 @@ def make_handler(state: State):
                 uploads.append(body)
                 return self._send(200, {"id": f"file-{len(uploads)}", "object": "file",
                                         "bytes": len(body), "status": "ready"})
-            if path == "/v1/runs" and method == "POST":
-                doc = json.loads(body)
-                if doc.get("engine") in ("looma/comfyui", "comfyui"):
-                    return self._comfy_compute(doc)
-                if doc.get("engine") != "bob/echo":
-                    return self._error(409, f"движок {doc.get('engine')} рецепт в запросе не "
-                                            "принимает")
-                runs = state.__dict__.setdefault("computes", {})
-                run_id = f"cmp_{len(runs) + 1}"
-                runs[run_id] = {"id": run_id, "object": "job", "type": "compute",
-                                "status": "queued", "progress": None, "created_at": 1,
-                                "error": "", "result": None, "polls": 0, "body": doc,
-                                "detail": {"engine": "bob/echo", "engine_version": 2,
-                                           "recipe_ref": doc.get("recipe_ref")}}
-                return self._send(200, {k: v for k, v in runs[run_id].items()
-                                        if k not in ("polls", "body")})
             if path == "/v1/jobs" and method == "POST":
                 doc = json.loads(body)
                 if doc.get("type") != "recipe":
@@ -509,20 +498,39 @@ def make_handler(state: State):
                     return self._error(404, f"{model!r} сейчас никто не обслуживает")
                 number = item["version"] if selector in ("черновик", "draft") else int(selector)
                 runs = state.__dict__.setdefault("computes", {})
+                state.drafts = getattr(state, "drafts", []) + [given]
+                if item.get("kind") == "graph":
+                    # Черновик графа: общие реплики ComfyUI, ход по узлам, выходы
+                    # файлами; граф вызова отдаёт `/v1/jobs/{id}/graph`.
+                    run_id = f"cmp_{len(runs) + 1:024d}"
+                    state.__dict__.setdefault("run_graphs", {})[run_id] = item["graph"]
+                    runs[run_id] = {"id": run_id, "object": "job", "type": "compute",
+                                    "comfy": True, "status": "queued", "progress": None,
+                                    "created_at": len(runs) + 1, "started_at": None,
+                                    "finished_at": None, "error": "", "result": None,
+                                    "polls": 0, "body": given,
+                                    "detail": {"engine": "looma/comfyui", "engine_version": 0,
+                                               "recipe_ref": f"{ref}@{number}",
+                                               "graph": "sha256:" + "a" * 64,
+                                               "files": sorted(given.get("files") or {})}}
+                    return self._send(200, self._public(runs[run_id]))
                 run_id = f"cmp_{len(runs) + 1}"
                 runs[run_id] = {"id": run_id, "object": "job", "type": "compute",
-                                "status": "queued", "progress": None, "created_at": 1,
+                                "status": "queued", "progress": None,
+                                "created_at": len(runs) + 1,
                                 "error": "", "result": None, "polls": 0, "body": given,
                                 "detail": {"engine": item.get("on"), "engine_version": 2,
                                            "recipe_ref": f"{ref}@{number}"}}
-                state.drafts = getattr(state, "drafts", []) + [given]
-                return self._send(200, {k: v for k, v in runs[run_id].items()
-                                        if k not in ("polls", "body")})
-            if path == "/v1/runs" and method == "GET":
+                return self._send(200, self._public(runs[run_id]))
+            if path == "/v1/jobs" and method == "GET":
+                # Свои задания; `type=recipe` — черновики рецептов, свежие первыми.
+                state.job_lists = getattr(state, "job_lists", []) + [dict(query)]
                 runs = state.__dict__.setdefault("computes", {})
-                return self._send(200, {"object": "list", "data": [
-                    {k: v for k, v in r.items() if k not in ("polls", "body")}
-                    for r in runs.values()]})
+                kind = query.get("type", "")
+                rows = [self._public(r) for r in runs.values()] if kind in ("", "recipe") else []
+                rows.sort(key=lambda r: r.get("created_at") or 0, reverse=True)
+                return self._send(200, {"object": "list",
+                                        "data": rows[:int(query.get("limit") or 50)]})
             if path == "/api/comfyui/inspect":
                 graph = (json.loads(body) or {}).get("graph") or {}
                 if "nodes" in graph and "links" in graph:
@@ -994,85 +1002,12 @@ def make_handler(state: State):
                 return self._send(200, {"ref": ref, "removed": True, "used_by": 1})
             return self._error(405, "нет такого метода")
 
-        def _editor_weights(self, method, path, body):
-            """Веса редактора: `/api/comfyui/weights` как у оркестратора."""
-            mine = state.__dict__.setdefault("editor_weights", {})
-            ref = path[len("/api/comfyui/weights/"):] if path.startswith(
-                "/api/comfyui/weights/") else ""
-            if method == "GET":
-                return self._send(200, {"mine": list(mine.values()), "limit": 100,
-                                        "platform": [{"folder": "vae", "repo": "looma/vae",
-                                                      "file": "sdxl_vae.safetensors",
-                                                      "name": "looma/vae/sdxl_vae.safetensors",
-                                                      "revision": "c" * 40, "size": 2 ** 28,
-                                                      "models": ["comfy-sdxl"]}]})
-            if method == "POST":
-                doc = json.loads(body)
-                parts = str(doc.get("ref") or "").split("/")
-                if len(parts) < 3:
-                    return self._error(400, "нужен владелец/репозиторий/путь/к/файлу")
-                if not str(doc.get("ref")).endswith(".safetensors"):
-                    return self._error(400, "файлы весов принимаются только в safetensors")
-                again = doc["ref"] in mine
-                item = mine.get(doc["ref"]) or {"id": len(mine) + 1}
-                item.update(folder=doc.get("folder"), repo="/".join(parts[:2]),
-                            file="/".join(parts[2:]), name=doc["ref"],
-                            revision=doc.get("revision") or "d" * 40, size=2 ** 30 * 7)
-                mine[doc["ref"]] = item
-                return self._send(200, {**item, "updated": again})
-            if method == "DELETE":
-                hit = next((k for k, w in mine.items() if k == ref or str(w["id"]) == ref), None)
-                if hit is None:
-                    return self._error(404, f"в весах редактора нет {ref!r}")
-                return self._send(200, {**mine.pop(hit), "removed": True})
-            return self._error(405, "нет такого метода")
-
-        def _comfy_compute(self, doc):
-            """`POST /v1/runs` с движком looma/comfyui: проверка как у площадки
-            (веса из описания или из весов редактора, файлы, которые грузит граф)."""
-            recipe = doc.get("recipe") or {}
-            graph = recipe.get("graph") or {}
-            files = doc.get("files") or {}
-            state.run_requests = getattr(state, "run_requests", []) + [
-                {**recipe, "files": files}]
-            named = recipe.get("weights")
-            if named is None and "repo: " in (recipe.get("description") or ""):
-                named = [{"folder": "checkpoints", "repo": "stabilityai/sdxl",
-                          "file": "sdxl.safetensors"}]
-            editor = named is None
-            if editor:
-                named = [{**w, "file": w["name"]} for w in
-                         state.__dict__.get("editor_weights", {}).values()] + \
-                        [{**w, "file": w["file"].rsplit("/", 1)[-1]} for w in
-                         state.__dict__.get("editor_weights", {}).values()]
-            for node_id, node in graph.items():
-                value = (node.get("inputs") or {}).get("ckpt_name")
-                if value and not any(w["file"] == value for w in named or []):
-                    where = ("такого файла нет ни в ваших записях весов, ни в weights прогона"
-                             if editor else "а в weights такого файла нет")
-                    return self._error(400, f"узел {node_id} (CheckpointLoaderSimple) грузит "
-                                            f"{value!r}, {where}")
-                image = (node.get("inputs") or {}).get("image")
-                if node.get("class_type") == "LoadImage" and image not in files:
-                    return self._error(400, f"узел {node_id} (LoadImage) грузит {image!r}: "
-                                            "приложите этот файл к прогону (files)")
-            runs = state.__dict__.setdefault("computes", {})
-            run_id = f"cmp_{len(runs) + 1:024d}"
-            state.__dict__.setdefault("run_graphs", {})[run_id] = graph
-            runs[run_id] = {"id": run_id, "object": "job", "type": "compute", "comfy": True,
-                            "status": "queued", "progress": None, "created_at": 1,
-                            "started_at": None, "finished_at": None, "error": "",
-                            "result": None, "polls": 0, "body": doc,
-                            "detail": {"engine": "looma/comfyui", "engine_version": 0,
-                                       "graph": "sha256:" + "a" * 64}}
-            return self._send(200, self._public(runs[run_id]))
-
         @staticmethod
         def _public(item):
             return {k: v for k, v in item.items() if k not in ("polls", "body", "comfy")}
 
         def _comfy_job(self, method, path, item):
-            """Прогон графа как задание: в очереди, узел и шаг, готов с файлами."""
+            """Черновик графа как задание: в очереди, узел и шаг, готов с файлами."""
             parts = path.split("/")[3:]
             if method == "DELETE":
                 item.update(status="cancelled", error="снято клиентом")
@@ -1095,92 +1030,14 @@ def make_handler(state: State):
                     item.pop("state", None)
                     item.update(status="succeeded", progress=100, finished_at=14, result={
                         "status": 200, "content_type": "application/json", "bytes": 60,
-                        "url": f"/v1/runs/{item['id']}/content", "outputs": [
+                        "url": f"/v1/jobs/{item['id']}/content", "outputs": [
                             {"index": 0, "node": "9", "filename": "ComfyUI_0.png",
                              "content_type": "image/png", "bytes": 2048, "type": "output",
-                             "url": f"/v1/runs/{item['id']}/outputs/0"},
+                             "url": f"/v1/jobs/{item['id']}/outputs/0"},
                             {"index": 1, "node": "15", "filename": "prev.png",
                              "content_type": "image/png", "bytes": 1024, "type": "temp",
-                             "url": f"/v1/runs/{item['id']}/outputs/1"}]})
+                             "url": f"/v1/jobs/{item['id']}/outputs/1"}]})
             return self._send(200, self._public(item))
-
-        def _runs(self, method, path, query, body):
-            """Прогоны графа без модели: `/api/comfyui/runs` как у оркестратора.
-            Прогон идёт на первом опросе и готов на втором."""
-            runs = state.__dict__.setdefault("runs", {})
-            parts = [p for p in path.split("/") if p][3:]
-            if parts and parts[0].startswith("cmp_") and parts[1:] == ["graph"]:
-                found = state.__dict__.get("run_graphs", {}).get(parts[0])
-                return self._send(200, found) if found else self._error(404, "нет")
-            if not parts and method == "POST":
-                doc = json.loads(body)
-                graph = doc.get("graph") or {}
-                state.run_requests = getattr(state, "run_requests", []) + [doc]
-                named = doc.get("weights")
-                if named is None and "repo: " in (doc.get("description") or ""):
-                    named = [{"folder": "checkpoints", "repo": "stabilityai/sdxl",
-                              "file": "sdxl.safetensors"}]
-                # Веса не названы — загрузчики берут файлы из весов редактора.
-                editor = named is None
-                if editor:
-                    named = [{**w, "file": w["name"]} for w in
-                             state.__dict__.get("editor_weights", {}).values()] + \
-                            [{**w, "file": w["file"].rsplit("/", 1)[-1]} for w in
-                             state.__dict__.get("editor_weights", {}).values()]
-                for node_id, node in graph.items():
-                    value = (node.get("inputs") or {}).get("ckpt_name")
-                    if value and not any(w["file"] == value for w in named or []):
-                        where = ("такого файла нет ни в весах редактора, ни в weights прогона"
-                                 if editor else "а в weights такого файла нет")
-                        return self._error(400, f"узел {node_id} (CheckpointLoaderSimple) грузит "
-                                                f"{value!r}, {where}")
-                    image = (node.get("inputs") or {}).get("image")
-                    if node.get("class_type") == "LoadImage" and image not in (doc.get("files")
-                                                                               or {}):
-                        return self._error(400, f"узел {node_id} (LoadImage) грузит {image!r}: "
-                                                "приложите этот файл к прогону (files)")
-                run_id = f"run_{len(runs) + 1:024d}"
-                state.__dict__.setdefault("run_graphs", {})[run_id] = graph
-                runs[run_id] = {"id": run_id, "object": "run", "status": "queued",
-                                "progress": 0, "stage": "queue", "polls": 0,
-                                "graph": "sha256:" + "a" * 64}
-                return self._send(200, {k: v for k, v in runs[run_id].items() if k != "polls"})
-            if not parts and method == "GET":
-                return self._send(200, {"runs": [{k: v for k, v in r.items() if k != "polls"}
-                                                 for r in runs.values()]})
-            run = runs.get(parts[0])
-            if run is None:
-                return self._error(404, "нет такого задания")
-            if parts[1:] == ["graph"]:
-                return self._send(200, state.run_graphs[parts[0]])
-            if parts[1:] == ["cancel"]:
-                run.update(status="cancelled", stage="cancelled", error={"message": "снято"})
-            elif len(parts) == 3 and parts[1] == "outputs":
-                return self._send(302, raw=b"", headers={
-                    "Location": f"http://127.0.0.1:{self.server.server_address[1]}/files/"
-                                f"{parts[0]}_{parts[2]}.png"})
-            elif run["status"] not in ("completed", "cancelled", "failed"):
-                run["polls"] += 1
-                if run["polls"] == 1:
-                    pass
-                elif run["polls"] == 2:
-                    # Как на площадке: прогон ещё ждёт, а стадия раздачи уже другая.
-                    run.update(stage="dispatch")
-                elif run["polls"] == 3:
-                    run.update(status="in_progress", stage="running", progress=40,
-                               at={"node": "3", "value": 5, "max": 20, "done": 2})
-                else:
-                    run.pop("at", None)
-                    run.update(status="completed", stage="completed", progress=100,
-                               timings={"total_s": 4.0},
-                               outputs=[{"index": 0, "node": "9", "filename": "ComfyUI_0.png",
-                                         "content_type": "image/png", "bytes": 2048,
-                                         "type": "output"},
-                                        {"index": 1, "node": "15", "filename": "prev.png",
-                                         "content_type": "image/png", "bytes": 1024,
-                                         "type": "temp"}],
-                               ui={"14": {"text": ["готово"]}})
-            return self._send(200, {k: v for k, v in run.items() if k != "polls"})
 
         def _envs(self, app):
             return [{"environment": env, "release": app[f"{env}_release"],

@@ -164,9 +164,7 @@ def test_agent_adds_prices_and_publishes_an_own_model(session):
 
     error, listed = s.tool("looma_model_list")
     assert not error and listed == {"handle": "", "models": []}
-    error, text = s.tool("looma_model_add", name="translate", base="chat-model",
-                         preset={"system": "Ты переводчик."})
-    assert error and "теперь рецепт" in text, "настройку заводят рецептом"
+    assert "preset" not in tools["looma_model_add"]["inputSchema"]["properties"]
     error, text = s.tool("looma_model_add", name="translate", base="chat-model")
     assert error and "что добавить?" in text
 
@@ -183,8 +181,6 @@ def test_agent_adds_prices_and_publishes_an_own_model(session):
 
     error, priced = s.tool("looma_model_set", name="translate", price={"price_out": 5000})
     assert not error and priced["price"] == {"price_out": 5000}
-    error, text = s.tool("looma_model_set", name="translate", preset={"system": "x"})
-    assert error and "looma_recipe" in text
     error, slept = s.tool("looma_model_set", name="qwen-legal", always=False)
     assert not error and slept["replicas"]["min"] == 0
     error, text = s.tool("looma_model_set", name="translate")
@@ -269,7 +265,9 @@ def test_own_engine_tools(session):
     s, state, _tmp = session
     s.request("initialize", {"protocolVersion": "2025-03-26"})
     tools = {t["name"]: t for t in s.request("tools/list")["result"]["tools"]}
-    assert {"looma_engine_list", "looma_engine_submit", "looma_engine_share"} <= set(tools)
+    assert {"looma_engine_submit", "looma_engine_share"} <= set(tools)
+    # Прежний список убран в 0.10.0: свой код в looma_build с action list.
+    assert "looma_engine_list" not in tools and len(tools) == 51
     # Основной путь — папка, GitHub по желанию: обязательных полей нет.
     assert "required" not in tools["looma_engine_submit"]["inputSchema"]
     assert "directory" in tools["looma_engine_submit"]["inputSchema"]["properties"]
@@ -282,8 +280,8 @@ def test_own_engine_tools(session):
                          commit=commit, path="engines/echo")
     assert not error and made["ref"] == "anna/echo" and made["submitted"] == 1
     assert made["versions"][0]["status"] == "pending"
-    error, listed = s.tool("looma_engine_list")
-    assert not error and listed["handle"] == "anna" and listed["engines"][0]["ref"] == "anna/echo"
+    error, listed = s.tool("looma_build", action="list")
+    assert not error and listed["code"][0]["ref"] == "anna/echo"
     error, text = s.tool("looma_engine_share", name="echo", public=True)
     assert error and "нет одобренной версии" in text
     state.layers[0].update(approved=1)
@@ -367,12 +365,16 @@ def test_engine_from_a_folder_to_review_and_reading_code(session, tmp_path):
     assert error and "нет одобренной версии" in text
 
 
-def test_agent_turns_a_comfyui_graph_into_a_model(session):
+def test_agent_turns_a_comfyui_graph_into_a_recipe(session):
+    """Граф нигде не модель: агент разбирает и проверяет граф, заводит рецепт-граф;
+    у инструментов модели поля графа нет."""
     s, state, tmp = session
+    state.handle = "anna"
     s.request("initialize", {"protocolVersion": "2025-03-26"})
     tools = {t["name"]: t for t in s.request("tools/list")["result"]["tools"]}
-    assert "looma_comfy_inspect" in tools and "comfy" in tools["looma_model_add"][
-        "inputSchema"]["properties"]
+    assert "looma_comfy_inspect" in tools
+    assert "comfy" not in tools["looma_model_add"]["inputSchema"]["properties"]
+    assert "comfy" not in tools["looma_model_set"]["inputSchema"]["properties"]
     graph = tmp / "workflow_api.json"
     graph.write_text(json.dumps({"6": {"class_type": "CLIPTextEncode", "inputs": {"text": "x"}},
                                  "7": {"class_type": "CustomFaceDetailer", "inputs": {}}}))
@@ -382,45 +384,52 @@ def test_agent_turns_a_comfyui_graph_into_a_model(session):
     assert report["written"].endswith("m.comfy.yaml") and (tmp / "m.comfy.yaml").exists()
     error, checked = s.tool("looma_model_check", comfy=str(tmp / "m.comfy.yaml"))
     assert not error and checked["engine"] == "comfyui" and checked["fits"] is True
-    error, made = s.tool("looma_model_add", name="fox", comfy=str(tmp / "m.comfy.yaml"),
-                         handle="anna")
-    assert not error and made["name"] == "anna/fox"
-    assert state.entries[-1]["recipe"]["engine"] == "comfyui"
-    error, _changed = s.tool("looma_model_set", name="fox", comfy=str(tmp / "m.comfy.yaml"))
-    assert not error and state.regraphs
+    error, made = s.tool("looma_recipe", action="add", name="fox",
+                         graph=str(tmp / "m.comfy.yaml"))
+    assert not error and made["ref"] == "anna/fox" and made["kind"] == "graph"
+    error, text = s.tool("looma_model_add", name="fox", comfy=str(tmp / "m.comfy.yaml"))
+    assert error and "comfy" in text and not state.entries, "поля графа у модели нет"
     error, sets = s.tool("looma_comfy_sets")
     assert not error and sets["extensions"][0]["ref"] == "looma-sets/kjnodes"
 
 
-def test_agent_runs_a_comfyui_graph_without_a_model(session, monkeypatch):
-    """Агент прогоняет граф на площадке до того, как заводить модель."""
+def test_agent_tries_a_graph_draft_and_lists_drafts(session):
+    """Агент пробует граф черновиком; looma_comfy_runs перечисляет черновики
+    графов заданиями `/v1/jobs`; один подробно и снятие у looma_job; граф
+    черновика для описания у looma_comfy_inspect. Прежних инструментов и
+    адресов нет."""
     s, state, tmp = session
-    monkeypatch.setattr("loomafloat.client.time.sleep", lambda sec: None)
+    state.handle = "anna"
     s.request("initialize", {"protocolVersion": "2025-03-26"})
-    tools = {t["name"] for t in s.request("tools/list")["result"]["tools"]}
-    assert {"looma_comfy_run", "looma_comfy_runs"} <= tools
+    tools = {t["name"]: t for t in s.request("tools/list")["result"]["tools"]}
+    assert "looma_comfy_runs" in tools
+    assert not {"looma_comfy_run", "looma_run", "looma_comfy_weights"} & set(tools)
+    assert tools["looma_comfy_runs"]["inputSchema"]["properties"] == {}
     graph = tmp / "workflow_api.json"
     graph.write_text(json.dumps({
         "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "sdxl.safetensors"}},
-        "12": {"class_type": "LoadImage", "inputs": {"image": "cat.png"}}}))
+        "12": {"class_type": "LoadImage", "inputs": {"image": "cat.png"}},
+        "9": {"class_type": "SaveImage", "inputs": {"images": ["12", 0]}}}))
     (tmp / "photo.png").write_bytes(b"\x89PNG photo")
     described = tmp / "m.comfy.yaml"
-    described.write_text("graph: workflow_api.json\nweights:\n  - {folder: checkpoints, "
-                         "repo: stabilityai/sdxl, file: sdxl.safetensors}\n")
-    error, text = s.tool("looma_comfy_run", graph=str(graph))
-    assert error and "weights" in text
-    error, done = s.tool("looma_comfy_run", graph=str(graph), weights=str(described),
-                         files={"cat.png": str(tmp / "photo.png")}, out=str(tmp / "out"))
-    assert not error and done["status"] == "succeeded" and done["files_sent"] == ["cat.png"]
-    assert len(done["saved"]) == 2 and (tmp / "out" / "0_9_ComfyUI_0.png").exists()
-    assert done["ui"] == {"14": {"text": ["готово"]}}
-    error, queued = s.tool("looma_run", engine="looma/comfyui", graph=str(described),
-                           wait=False, files={"cat.png": str(tmp / "photo.png")})
-    assert not error and queued["status"] == "queued" and queued["id"].startswith("cmp_")
+    described.write_text("graph: workflow_api.json\noutput: {node: \"9\"}\n")
+    error, tried = s.tool("looma_recipe", action="try", name="portrait", graph=str(described),
+                          files={"cat.png": str(tmp / "photo.png")}, out=str(tmp / "out"))
+    assert not error, tried
+    assert tried["draft"] == "anna/portrait@1" and tried["job"]["status"] == "succeeded"
+    assert len(tried["saved"]) == 2 and (tmp / "out" / "0_9_ComfyUI_0.png").exists()
+    assert state.drafts[-1]["files"] == {"cat.png": "file-1"}
+    error, queued = s.tool("looma_call", model="anna/portrait@1", **{"async": True})
+    assert not error and queued["job"]["status"] == "queued"
     error, listed = s.tool("looma_comfy_runs")
-    assert not error and len(listed["runs"]) == 2
-    error, cancelled = s.tool("looma_comfy_runs", id=queued["id"], cancel=True)
+    assert not error and [r["id"] for r in listed["runs"]] == [queued["job"]["id"],
+                                                                tried["job"]["id"]]
+    assert state.job_lists[-1] == {"type": "recipe", "limit": "50"}
+    error, cancelled = s.tool("looma_job", id=queued["job"]["id"], cancel=True)
     assert not error and cancelled["status"] == "cancelled"
+    error, report = s.tool("looma_comfy_inspect", graph=tried["job"]["id"])
+    assert not error and report["nodes"] == 3
+    assert not getattr(state, "gone", []), "прежние адреса /v1/runs и /api/comfyui/runs"
 
 
 def test_agent_opens_the_editor_for_a_person(session, monkeypatch):
@@ -433,30 +442,6 @@ def test_agent_opens_the_editor_for_a_person(session, monkeypatch):
     error, made = s.tool("looma_comfy_editor", open=False)
     assert not error and made["url"] == "https://comfyui.apps.example.ru/" and not made["opened"]
     assert "согласие" in made["how"] and opened == []
-
-
-def test_agent_fills_editor_weights_and_runs_without_listing_them(session, monkeypatch):
-    """Агент кладёт файл в веса редактора, и прогон без весов его находит."""
-    s, state, tmp = session
-    monkeypatch.setattr("loomafloat.client.time.sleep", lambda sec: None)
-    s.request("initialize", {"protocolVersion": "2025-03-26"})
-    assert "looma_comfy_weights" in {t["name"] for t in s.request("tools/list")["result"]["tools"]}
-    error, text = s.tool("looma_comfy_weights", action="add", ref="stabilityai/sdxl/sdxl.safetensors")
-    assert error and "folder" in text
-    error, made = s.tool("looma_comfy_weights", action="add", ref="stabilityai/sdxl/sdxl.safetensors",
-                         folder="checkpoints")
-    assert not error and made["name"] == "stabilityai/sdxl/sdxl.safetensors"
-    error, listed = s.tool("looma_comfy_weights")
-    assert not error and [w["name"] for w in listed["mine"]] == ["stabilityai/sdxl/sdxl.safetensors"]
-    assert listed["platform"][0]["models"] == ["comfy-sdxl"]
-    graph = tmp / "workflow_api.json"
-    graph.write_text(json.dumps({"4": {"class_type": "CheckpointLoaderSimple",
-                                       "inputs": {"ckpt_name": "sdxl.safetensors"}}}))
-    error, done = s.tool("looma_comfy_run", graph=str(graph), out=str(tmp / "out"))
-    assert not error and done["status"] == "succeeded"
-    assert "weights" not in state.run_requests[-1], "веса не названы: их берёт площадка"
-    error, gone = s.tool("looma_comfy_weights", action="remove", ref="stabilityai/sdxl/sdxl.safetensors")
-    assert not error and gone["removed"] is True
 
 
 def test_agent_makes_a_weights_record_and_a_model_from_it(session):
@@ -492,19 +477,18 @@ def test_agent_makes_a_weights_record_and_a_model_from_it(session):
 
 def test_agent_copies_an_open_recipe_and_calls_it_by_name(session):
     """Агент копирует открытый рецепт к автору: копию зовут по имени, моделью её
-    не делают."""
+    не делают; модель из рецепта полей заводит looma_model_add с from_recipe."""
     s, state, _tmp = session
     state.handle = "anna"
     s.request("initialize", {"protocolVersion": "2025-03-26"})
-    assert "looma_recipe" in {t["name"] for t in s.request("tools/list")["result"]["tools"]}
+    tools = {t["name"]: t for t in s.request("tools/list")["result"]["tools"]}
+    assert "model" not in tools["looma_recipe"]["inputSchema"]["properties"]["action"]["enum"]
     error, listed = s.tool("looma_recipe")
     assert not error and [r["ref"] for r in listed["open"]] == ["bob/tone"]
     error, copied = s.tool("looma_recipe", action="copy", ref="bob/tone")
     assert not error and copied["based_on"]["ref"] == "bob/tone"
-    error, text = s.tool("looma_recipe", action="model", ref="tone")
-    assert error and "name" in text
     assert copied["call"]["callable"] and copied["call"]["label"] == "anna/tone"
-    error, text = s.tool("looma_recipe", action="model", ref="tone", name="tone-bot")
+    error, text = s.tool("looma_model_add", name="tone-bot", from_recipe="tone")
     assert error and "зовут по имени anna/tone" in text
     error, made = s.tool("looma_recipe", action="add", name="loud", base="chat-model",
                          preset={"system": "Громко"})
@@ -532,22 +516,6 @@ def test_agent_tries_a_recipe_as_a_draft(session, monkeypatch):
                          preset={"system": "Громко"})
     error, answer = s.tool("looma_call", model="anna/tone@1", text="привет")
     assert not error and answer["model"] == "anna/tone@1"
-
-
-def test_agent_runs_a_recipe_once_before_making_a_model(session, monkeypatch):
-    """Агент прогоняет рецепт на движке и получает ответ движка."""
-    s, state, _tmp = session
-    monkeypatch.setattr("loomafloat.client.time.sleep", lambda sec: None)
-    s.request("initialize", {"protocolVersion": "2025-03-26"})
-    assert "looma_run" in {t["name"] for t in s.request("tools/list")["result"]["tools"]}
-    error, done = s.tool("looma_run", engine="bob/echo", recipe={"tone": "loud"},
-                         inputs={"text": "привет"})
-    assert not error and done["status"] == "succeeded" and done["content"] == {"output": "ПРИВЕТ"}
-    assert state.computes["cmp_1"]["body"]["recipe"] == {"tone": "loud"}
-    error, queued = s.tool("looma_run", engine="bob/echo", recipe={}, wait=False)
-    assert not error and queued["id"] == "cmp_2"
-    error, listed = s.tool("looma_run")
-    assert not error and len(listed["runs"]) == 2
 
 
 def test_agent_lists_and_revokes_service_accesses(session):

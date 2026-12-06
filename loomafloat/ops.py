@@ -13,7 +13,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path, PurePosixPath
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 from loomafloat.client import Looma
 from loomafloat.http import LoomaError
@@ -349,9 +349,7 @@ class EntryError(OpError):
 
 
 def entry_form(entry: dict) -> str:
-    """Вид записи: настройка поверх модели, модель с адаптером или свои веса."""
-    if entry.get("form") == "light":
-        return "настройка"
+    """Вид модели: свои веса, модель с адаптером или движок автора."""
     recipe = entry.get("recipe") or {}
     if "/" in str(recipe.get("engine") or ""):
         return "движок"                 # запись на движке автора
@@ -360,49 +358,45 @@ def entry_form(entry: dict) -> str:
 
 def entry_publication(entry: dict) -> str:
     if entry.get("visibility") == "public":
-        if (entry.get("pending") or {}).get("status") == "pending":
-            return "опубликована, правка на проверке"
         return "опубликована"
     return {"pending": "на проверке", "rejected": "отклонена"}.get(entry.get("review") or "",
                                                                     "видите только вы")
 
 
 def entry_price(entry: dict) -> str:
-    """Цена словами; у настройки это надбавка к цене её основы."""
+    """Цена модели словами."""
     price = entry.get("price") or {}
     parts = [f"{_UNIT_TITLES[unit]} {rubles(price[unit])}" for unit in _UNIT_TITLES
              if price.get(unit)]
     if not parts:
-        return "без надбавки" if entry.get("form") == "light" else "бесплатно"
+        return "бесплатно"
     tokens = " за 1M токенов" if price.get("price_in") or price.get("price_out") else ""
-    return ("надбавка: " if entry.get("form") == "light" else "") + ", ".join(parts) + tokens
+    return ", ".join(parts) + tokens
 
 
 def entry_row(entry: dict) -> dict:
     """Запись коротко — для списка и для ИИ-агента."""
+    recipe = entry.get("recipe") or {}
     row = {"id": entry["id"], "name": entry["label"], "form": entry_form(entry),
            "kind": (entry.get("passport") or {}).get("kind") or "text",
            "status": entry.get("status"), "publication": entry_publication(entry),
-           "price": entry.get("price") or {}, "summary": entry.get("summary") or ""}
-    if entry.get("form") == "light":
-        row["base"] = entry.get("base")
-    else:
-        row["repo"] = (entry.get("recipe") or {}).get("repo")
-        engine = str((entry.get("recipe") or {}).get("engine") or "")
-        if "/" in engine:
-            row["engine"] = engine
-            row["engine_version"] = (entry.get("recipe") or {}).get("engine_version")
-        row["replicas"] = {"min": entry.get("min_replicas"), "max": entry.get("max_replicas"),
-                           "running": len(entry.get("replicas") or [])}
-        # Модель работает только на узлах своего владельца.
-        row["own_nodes"] = list((entry.get("passport") or {}).get("contours") or []) == ["own"]
-        if (entry.get("recipe") or {}).get("own_node"):
-            row["node"] = entry["recipe"]["own_node"]
-        if entry.get("engine_update"):
-            row["engine_update"] = entry["engine_update"]
-        if entry.get("weights_update"):
-            # Вышла новая версия весов: модель сама на неё не переходит.
-            row["weights_update"] = entry["weights_update"]
+           "price": entry.get("price") or {}, "summary": entry.get("summary") or "",
+           "repo": recipe.get("repo")}
+    engine = str(recipe.get("engine") or "")
+    if "/" in engine:
+        row["engine"] = engine
+        row["engine_version"] = recipe.get("engine_version")
+    row["replicas"] = {"min": entry.get("min_replicas"), "max": entry.get("max_replicas"),
+                       "running": len(entry.get("replicas") or [])}
+    # Модель работает только на узлах своего владельца.
+    row["own_nodes"] = list((entry.get("passport") or {}).get("contours") or []) == ["own"]
+    if recipe.get("own_node"):
+        row["node"] = recipe["own_node"]
+    if entry.get("engine_update"):
+        row["engine_update"] = entry["engine_update"]
+    if entry.get("weights_update"):
+        # Вышла новая версия весов: модель сама на неё не переходит.
+        row["weights_update"] = entry["weights_update"]
     for name in ("note", "review_note"):
         if entry.get(name):
             row[name] = entry[name]
@@ -413,12 +407,6 @@ def entry_row(entry: dict) -> dict:
         row["aliases"] = list(entry["aliases"])
     if entry.get("owner") == "platform":
         row["owner"] = "platform"
-    pending = entry.get("pending") or {}
-    if pending.get("status"):
-        # Правка опубликованной модели ComfyUI: на проверке площадки (модель
-        # пока на прежнем рецепте) или отклонена с причиной.
-        row["change"] = {k: v for k, v in pending.items()
-                         if k in ("status", "changes", "recipe_ref", "reason")}
     return row
 
 
@@ -471,24 +459,20 @@ def read_preset(path: Path) -> dict:
 
 
 def entry_payload(*, name: str, repo: str = "", engine: str = "", recipe: Optional[dict] = None,
-                  base: str = "", adapter: str = "", preset: Optional[dict] = None,
-                  summary: str = "", always: bool = False, own: bool = False,
-                  node: str = "", comfy: Optional[dict] = None, weights: str = "",
+                  base: str = "", adapter: str = "", summary: str = "", always: bool = False,
+                  own: bool = False, node: str = "", weights: str = "",
                   from_recipe: str = "") -> dict:
     """Тело запроса на новую запись. Одно из: свои веса (`repo` или запись весов
     `weights`: `автор/веса[@версия]`), движок автора (`engine`), модель каталога с
-    адаптером (`base` и `adapter`), модель из своего рецепта (`from_recipe`), граф
-    ComfyUI (`comfy`: описание и граф из `read_comfy`). Настройка (`preset`) это
-    рецепт: на неё отказ с подсказкой `looma recipe add`."""
-    plain = bool(repo or weights) and not (base or comfy is not None or from_recipe or own
-                                           or node or "/" in engine)
+    адаптером (`base` и `adapter`), модель из своего рецепта полей (`from_recipe`).
+    Настройка поверх модели и граф ComfyUI это рецепты (`looma recipe add`)."""
+    plain = bool(repo or weights) and not (base or from_recipe or own or node or "/" in engine)
     if not name and not plain:
         raise EntryError("как назвать модель? Имя: латиница, цифры, точка, дефис")
     if from_recipe:
-        # Модель из своего рецепта: основа и настройка (или движок и поля) из него.
-        if base or preset is not None or comfy is not None or adapter:
-            raise EntryError("--recipe несёт основу и настройку (или движок и поля): --base, "
-                             "--preset, --adapter и --from с ним не нужны")
+        # Модель из своего рецепта полей: движок и поля из него.
+        if base or adapter:
+            raise EntryError("--recipe несёт движок и поля: --base и --adapter с ним не нужны")
         payload = {"name": name, "recipe": from_recipe, **({"summary": summary} if summary else {}),
                    **(recipe or {}), **({"repo": repo} if repo else {}),
                    **({"weights": weights} if weights else {})}
@@ -501,21 +485,11 @@ def entry_payload(*, name: str, repo: str = "", engine: str = "", recipe: Option
             if node:
                 payload["own_node"] = node
         return payload
-    if weights and (repo or base or comfy is not None):
+    if weights and (repo or base):
         raise EntryError("--weights называет запись весов, а в ней уже есть репозиторий: "
-                         "--repo, --base и --from с ним не нужны")
-    if comfy is not None:
-        if repo or base or adapter or preset is not None or node or engine not in ("", "comfyui"):
-            raise EntryError("граф ComfyUI задаёт описание вызова (--from файл.comfy.yaml): "
-                             "repo, base, adapter, preset и свой движок с ним не нужны")
-        payload = {"name": name, **({"summary": summary} if summary else {}),
-                   "min_replicas": 1 if always else 0, "max_replicas": 1,
-                   **({"contours": ["own"]} if own else {}), **(recipe or {}), **comfy}
-        return payload
+                         "--repo и --base с ним не нужны")
     # Движок автора (`автор/движок`) может работать и без весов.
     authored = "/" in engine and not base
-    if preset is not None:
-        raise EntryError(PRESET_MOVED)
     chosen = [bool(repo or weights) or authored, bool(base and adapter)]
     if sum(chosen) != 1 or (base and repo):
         raise EntryError("что добавить? --repo владелец/модель или --weights запись (веса "
@@ -583,15 +557,6 @@ def read_comfy(path) -> dict:
                          "например graph: workflow_api.json")
     graph = read_graph(path.parent / found.group("path").strip().strip("\"'"))
     return {"engine": "comfyui", "description": text, "graph": graph}
-
-
-def read_comfy_text(path) -> str:
-    """Текст описания вызова рецепта-графа: из него вызову нужны веса."""
-    path = Path(path)
-    try:
-        return path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise EntryError(f"описание {path} не прочитать: {exc.strerror or exc}") from None
 
 
 def _flow(value) -> str:
@@ -674,16 +639,9 @@ def inspect_lines(report: dict) -> list:
     return lines
 
 
-# --------------------------------- граф без модели (прежние команды)
-#: Узлы ядра, которые грузят входной файл по имени: такой файл едет с вызовом.
-RUN_INPUTS = {"LoadImage": ("image",), "LoadImageMask": ("image",), "LoadVideo": ("file",),
-              "LoadAudio": ("audio",)}
-MAX_RUN_FILE_BYTES = 32 * 1024 * 1024
-#: Движок ComfyUI площадки: его расширения это наборы узлов, на нём же граф зовёт
-#: прежняя команда `looma run`.
+# ------------------------------------------------------ черновики графов
+#: Движок ComfyUI площадки: его расширения это наборы узлов.
 COMFY_ENGINE = "looma/comfyui"
-#: Имя приложенного файла у площадки: латиница, цифры, точка, дефис, подчёркивание.
-RUN_FILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 def is_comfy(engine) -> bool:
@@ -715,81 +673,19 @@ def compute_state(doc: dict) -> str:
     return {"cancelled": "снято"}.get(status, status)
 
 
-def ui_lines(ui: dict) -> list:
-    """Данные узлов вывода (текст, числа) строками."""
-    return [f"  узел {node}, {key}: {json.dumps(value, ensure_ascii=False)[:300]}"
-            for node, values in (ui or {}).items() if isinstance(values, dict)
-            for key, value in values.items()]
-
-
-def comfy_run_recipe(source, weights: str = "") -> Tuple[dict, Path]:
-    """Рецепт вызова ComfyUI из файла: граф в API-формате (веса — из описания
-    `weights`, без него загрузчики берут файлы записей весов автора и общего
-    списка) или описание `*.comfy.yaml` (граф и веса из него). Ответ: рецепт и
-    путь графа (рядом с ним ищутся входные файлы)."""
-    source = Path(source)
-    if source.suffix.lower() in (".yaml", ".yml"):
-        found = read_comfy(source)
-        return {"graph": found["graph"], "description": found["description"]}, source
-    recipe: dict = {"graph": read_graph(source)}
-    if weights:
-        recipe["description"] = read_comfy_text(weights)
-    return recipe, source
-
-
-def comfy_inputs(graph: dict, base: Path,
-                 named: Optional[Dict[str, str]] = None) -> Tuple[dict, Dict[str, Path]]:
-    """Входные файлы вызова ComfyUI: названные явно (`--file имя=путь`) и те,
-    что узлы ядра грузят по имени и что лежат рядом с графом. Площадка
-    принимает имена латиницей без пробелов: где имя не годится, граф получает
-    новое. Ответ: граф и имя для площадки → путь."""
-    paths = {name: Path(path) for name, path in (named or {}).items()}
-    for node in graph.values():
-        if not isinstance(node, dict):
-            continue
-        for key in RUN_INPUTS.get(str(node.get("class_type")), ()):
-            value = (node.get("inputs") or {}).get(key)
-            if isinstance(value, str) and value not in paths and "/" not in value \
-                    and (Path(base) / value).is_file():
-                paths[value] = Path(base) / value
-    out: Dict[str, Path] = {}
-    renamed: Dict[str, str] = {}
-    for name, path in paths.items():
-        if not path.is_file():
-            raise EntryError(f"{path}: файла нет")
-        if path.stat().st_size > MAX_RUN_FILE_BYTES:
-            raise EntryError(f"файл {path.name} больше {MAX_RUN_FILE_BYTES // 2**20} МБ")
-        safe = name
-        if not RUN_FILE_NAME.match(name) or name in out:
-            stem = re.sub(r"[^A-Za-z0-9._-]", "_", Path(name).stem).lstrip("._-") or "input"
-            suffix = re.sub(r"[^A-Za-z0-9.]", "", Path(name).suffix)[:12]
-            safe, n = f"{stem[:50]}{suffix}", 1
-            while safe in out or not RUN_FILE_NAME.match(safe):
-                n += 1
-                safe = f"{stem[:40]}_{n}{suffix}"
-            renamed[name] = safe
-        out[safe] = path
-    if renamed:
-        graph = json.loads(json.dumps(graph))
-        for node in graph.values():
-            inputs = node.get("inputs") if isinstance(node, dict) else None
-            for key, value in list((inputs or {}).items()):
-                if isinstance(value, str) and value in renamed:
-                    inputs[key] = renamed[value]
-    return graph, out
-
-
-RUN_ID = re.compile(r"^(run|cmp)_[0-9a-f]{8,64}$")
+#: Номер вызова черновика: у него граф берётся с площадки (`/v1/jobs/{id}/graph`).
+DRAFT_ID = re.compile(r"^cmp_[0-9a-f]{8,64}$")
 
 
 def graph_source(looma, ref: str, write: str = "") -> Tuple[dict, Optional[Path]]:
-    """Граф для разбора: файл, номер вызова (`cmp_…`) или рецепт-граф
-    (`автор/рецепт[@версия]`); у вызова и рецепта граф берётся с площадки. С `write` граф вызова ложится файлом рядом с черновиком
-    описания (`cmp_….json`): описание ссылается на него. Ответ: граф и путь
-    к файлу графа (у вызова без `write` — None)."""
+    """Граф для разбора: файл, номер вызова черновика (`cmp_…`) или рецепт-граф
+    (`автор/рецепт[@версия]`); у вызова и рецепта граф берётся с площадки. С
+    `write` граф ложится файлом рядом с черновиком описания (`cmp_….json`):
+    описание ссылается на него. Ответ: граф и путь к файлу графа (у вызова без
+    `write` — None)."""
     from_recipe = bool(RECIPE_REF.match(ref or "")) and not Path(ref).exists()
-    if (RUN_ID.match(ref or "") or from_recipe) and not Path(ref).exists():
-        graph = looma.recipes.graph(ref)["graph"] if from_recipe else looma.comfy.run_graph(ref)
+    if (DRAFT_ID.match(ref or "") or from_recipe) and not Path(ref).exists():
+        graph = looma.recipes.graph(ref)["graph"] if from_recipe else looma.comfy.job_graph(ref)
         if not write:
             return graph, None
         stem = ref.replace("/", "-").replace("@", "-v") if from_recipe else ref
@@ -819,10 +715,6 @@ def weight_ref(looma, ref: str) -> str:
 WEIGHT_VISIBILITY = {"private": "видите только вы", "public": "открыта авторам"}
 RECIPE_KINDS = {"preset": "настройка", "fields": "поля движка автора",
                 "graph": "граф ComfyUI"}
-#: Настройка поверх модели теперь рецепт: подсказка там, где её заводили моделью.
-PRESET_MOVED = ("настройка поверх модели теперь рецепт: `looma recipe add <имя> --base <модель> "
-                "--preset файл.json [--price out=…]`, его зовут по имени автор/имя; публикация "
-                "`looma recipe publish`")
 #: Рецепт по имени (`автор/рецепт[@версия]`), а не файл: граф берётся с площадки.
 RECIPE_REF = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}/[A-Za-z0-9][A-Za-z0-9._-]{1,62}(@\d+)?$")
 RECIPE_STATES = {"draft": "сохранена", "pending": "на проверке", "approved": "одобрена",
@@ -912,26 +804,6 @@ def recipe_ref(looma, ref: str) -> str:
     if not handle:
         raise OpError(f"{ref}: назовите рецепт полностью, автор/рецепт (имя автора не задано)")
     return f"{handle}/{ref}"
-
-
-def inputs_of(pairs, path: str = "") -> dict:
-    """Входы вызова: из файла JSON и парами `имя=значение` (пары сильнее)."""
-    inputs: dict = {}
-    if path:
-        try:
-            inputs = json.loads(Path(path).read_text(encoding="utf-8"))
-        except OSError as exc:
-            raise OpError(f"{path} не прочитать: {exc.strerror or exc}") from None
-        except ValueError:
-            raise OpError(f"{path}: нужен JSON-объект с входами") from None
-        if not isinstance(inputs, dict):
-            raise OpError(f"{path}: нужен JSON-объект с входами")
-    for pair in pairs or []:
-        key, sep, value = str(pair).partition("=")
-        if not sep or not key.strip():
-            raise OpError(f"{pair!r}: вход задаётся как имя=значение")
-        inputs[key.strip()] = value
-    return inputs
 
 
 def upload_files(looma, pairs) -> dict:
@@ -1107,14 +979,17 @@ def recipe_lines(doc: dict) -> list:
 
 
 def weight_content(item: dict) -> str:
-    """Что лежит в записи: репозиторий целиком или файлы."""
+    """Что лежит в записи: репозиторий целиком или файлы; у файлов графов
+    ComfyUI их папка."""
     if item.get("whole"):
         return item.get("repo") or ""
     files = item.get("files") or []
     if len(files) == 1:
         folder = files[0].get("folder")
         return f"{item.get('repo')}/{files[0].get('path')}" + (f" (папка {folder})" if folder else "")
-    return f"{item.get('repo')}, файлов {len(files)}"
+    folders = sorted({f["folder"] for f in files if f.get("folder")})
+    return f"{item.get('repo')}, файлов {len(files)}" + (
+        f" (папки {', '.join(folders)})" if folders else "")
 
 
 def weight_records_lines(doc: dict) -> list:
@@ -1147,6 +1022,11 @@ def weight_records_lines(doc: dict) -> list:
     if mine or opened:
         lines.append("модель из записи: `looma model add --weights автор/веса` (модель зовётся "
                      "адресом весов)")
+    if any(f.get("folder") for item in mine + opened for f in item.get("files") or []):
+        # Файлы с папкой ComfyUI это веса графов: их видит черновик и редактор.
+        lines.append("файл с папкой ComfyUI граф называет именем файла (при одинаковых именах "
+                     "владелец/репозиторий/файл); запись весов в описание вызова впишет "
+                     "`looma comfy inspect граф.json --write имя.comfy.yaml`")
     return lines
 
 
@@ -1171,30 +1051,6 @@ def size_text(size) -> str:
     if size >= 1024:
         return f"{size // 1024} КБ"
     return f"{size} байт"
-
-
-def weights_lines(doc: dict) -> list:
-    """Веса графов ComfyUI строками (`looma comfy weights`): файлы своих записей
-    весов и общего списка."""
-    mine, shared = doc.get("mine") or [], doc.get("platform") or []
-    lines = [f"свои файлы (записи весов с папкой ComfyUI): {len(mine)}"]
-    if not mine:
-        lines.append("  пока нет: `looma weights add владелец/репозиторий/файл "
-                     "--folder checkpoints`")
-    for item in mine:
-        lines.append(f"  {item.get('entry') or item.get('id')}  {item['folder']}  {item['name']}"
-                     f"  {weights_size(item.get('size'))}  коммит {str(item.get('revision') or '')[:8]}")
-    lines.append("общий список (записи площадки, открытые записи авторов, веса опубликованных "
-                 "моделей): " + (str(len(shared)) if shared else "пока нет"))
-    for item in shared:
-        where = [item["entry"]] if item.get("entry") else []
-        where += list(item.get("models") or [])
-        lines.append(f"  {item['folder']}  {item['name']}  {weights_size(item.get('size'))}"
-                     + (f"  ({', '.join(where)})" if where else ""))
-    if mine or shared:
-        lines.append("в графе файл называют так, как в списке: именем файла, а при одинаковых "
-                     "именах владелец/репозиторий/файл; граф без --weights берёт их отсюда")
-    return lines
 
 
 # --------------------------------------------------------------- движки
@@ -1411,8 +1267,8 @@ def find_layer(looma: Looma, name: str) -> dict:
     wanted = {name, f"{doc.get('handle') or ''}/{name}"}
     found = next((layer for layer in doc["layers"] if layer["ref"] in wanted), None)
     if found is None:
-        raise EntryError(f"движка или расширения {name!r} у вас нет: `looma engine list` "
-                         "покажет свои")
+        raise EntryError(f"движка или расширения {name!r} у вас нет: свои видны в "
+                         "`looma build list`")
     return found
 
 

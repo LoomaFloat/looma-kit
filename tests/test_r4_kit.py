@@ -60,7 +60,7 @@ class St:
             "cmp_graph": {"id": "cmp_graph", "object": "job", "type": "compute",
                           "status": "succeeded", "progress": 100,
                           "result": {"status": 200, "content_type": "application/json",
-                                     "bytes": 30, "url": "/v1/runs/cmp_graph/content",
+                                     "bytes": 30, "url": "/v1/jobs/cmp_graph/content",
                                      "outputs": [{"index": 0, "node": "9",
                                                   "filename": "ComfyUI_0.png",
                                                   "content_type": "image/png",
@@ -125,8 +125,6 @@ def handler(st: St):
                         "Location": f"http://127.0.0.1:{self.server.server_address[1]}"
                                     f"/files/{parts[0]}_{parts[2]}.png"})
                 return self._send(200, job)
-            if path == "/v1/runs/cmp_graph/content":
-                return self._send(200, raw=b'{"ui": {}}', kind="application/json")
             if path in ("/v1/images/image_abc/content", "/v1/videos/video_abc/content"):
                 ext = "png" if "images" in path else "mp4"
                 return self._send(302, raw=b"", headers={
@@ -409,21 +407,21 @@ def test_detach_по_имени_старый_сервер(srv, capsys):
 
 
 # ------------------------------------------------------------ номер kit
-def test_номер_096_везде(srv, capsys):
+def test_номер_0100_везде(srv, capsys):
     kit = Path(loomafloat.__file__).resolve().parent.parent
-    assert loomafloat.__version__ == "0.9.6"
-    assert http.USER_AGENT == "loomafloat/0.9.6"
-    assert 'version = "0.9.6"' in (kit / "pyproject.toml").read_text()
-    assert 'name = "loomafloat"\nversion = "0.9.6"' in (kit / "uv.lock").read_text()
-    assert json.loads((kit / ".claude-plugin/plugin.json").read_text())["version"] == "0.9.6"
+    assert loomafloat.__version__ == "0.10.0"
+    assert http.USER_AGENT == "loomafloat/0.10.0"
+    assert 'version = "0.10.0"' in (kit / "pyproject.toml").read_text()
+    assert 'name = "loomafloat"\nversion = "0.10.0"' in (kit / "uv.lock").read_text()
+    assert json.loads((kit / ".claude-plugin/plugin.json").read_text())["version"] == "0.10.0"
     for skill in (kit / "skills").glob("*/SKILL.md"):
-        assert 'version: "0.9.6"' in skill.read_text(), skill
+        assert 'version: "0.10.0"' in skill.read_text(), skill
     code, out, err = run(capsys, "job", "image_abc")
     base, st = srv
-    assert {ua for *_x, ua in st.calls} == {"loomafloat/0.9.6"}
+    assert {ua for *_x, ua in st.calls} == {"loomafloat/0.10.0"}
     with pytest.raises(SystemExit):
         cli.main(["--version"])
-    assert capsys.readouterr().out.strip() == "looma 0.9.6"
+    assert capsys.readouterr().out.strip() == "looma 0.10.0"
 
 
 def test_совет_обновить_kit_велит_заново_поставить_skills():

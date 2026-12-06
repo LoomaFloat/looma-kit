@@ -44,7 +44,7 @@ curl http://127.0.0.1:8000/v1/chat/completions -d '{"messages":[{"role":"user","
 
 ```bash
 looma engine submit --repo https://github.com/вы/репозиторий --commit <коммит> --path engines/echo
-looma engine list
+looma build list
 ```
 
 Подробно: [Свой движок](https://docs.loomafloat.ru/authors/engines/).

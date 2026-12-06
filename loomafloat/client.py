@@ -36,7 +36,7 @@ import time
 import urllib.parse
 import uuid
 from pathlib import Path
-from typing import Callable, Dict, Iterable, Iterator, List, Optional, Union
+from typing import Dict, Iterable, Iterator, List, Optional, Union
 
 from loomafloat import config
 from loomafloat.http import (ACCOUNT_KEY_HEADER, Bearer, LoomaError, get_json, open_stream, request,
@@ -524,38 +524,18 @@ class Looma:
         """Задание по номеру: `run_…`, `cmp_…` и другие."""
         return Job(self, {"id": job_id}).refresh()
 
-    def compute(self, engine: str, *, recipe: Optional[dict] = None, recipe_ref: str = "",
-                inputs: Optional[dict] = None, files: Optional[Dict[str, str]] = None,
-                wait: bool = True, poll_s: float = 2.0, timeout_s: float = 3600.0) -> Job:
-        """Прежний вход на один выпуск kit: рецепт в теле вызова движку, который
-        это объявил (`runs: true`), или движку площадки `looma/comfyui`. Рецепт —
-        поля движка (`recipe`) или своя либо открытая запись рецепта
-        (`recipe_ref`); у ComfyUI рецепт — `{graph, weights}` или
-        `{graph, description}` (текст `*.comfy.yaml`), запись — рецепт-граф.
-        `inputs` — входы вызова (у ComfyUI пусто: значения в самом графе);
-        `files` — имя → номер файла из /v1/files (у ComfyUI имя — как граф
-        называет входной файл). Считают общие реплики движка; вызов —
-        задание `cmp_…`: `.wait()`, `.content()`, `.outputs`, `.save_outputs()`,
-        `.cancel()`. Прошедший рецепт без изменений становится моделью.
-
-        Прежний вход (`/v1/runs`), обёртка на один выпуск kit: рецепт в запросе
-        ложится версией рабочего рецепта `автор/run-<движок>`. Вместо него —
-        свой рецепт (`recipes.add`) и вызов его черновика (`recipes.call`)."""
-        body: dict = {"engine": engine, "inputs": inputs or {}}
-        if recipe_ref:
-            body["recipe_ref"] = recipe_ref
-        else:
-            body["recipe"] = recipe or {}
-        if files:
-            body["files"] = files
-        job = Job(self, send_json("POST", self.url("/v1/runs"), body, key=self.key,
-                                  timeout=120))
-        return job.wait(poll_s=poll_s, timeout_s=timeout_s) if wait else job
+    def jobs(self, kind: str = "", *, limit: int = 50) -> List[dict]:
+        """Свои задания (`GET /v1/jobs`), свежие первыми. `kind` — вид задания:
+        `recipe` — вызовы черновиков рецептов (`cmp_…`), `run`, `image`,
+        `video`; пусто — все."""
+        query = urllib.parse.urlencode({**({"type": kind} if kind else {}),
+                                        "limit": int(limit)})
+        return (get_json(self.url(f"/v1/jobs?{query}"), key=self.key) or {}).get("data") or []
 
     def upload(self, path: Union[str, Path], *, purpose: str = "input") -> dict:
         """Положить файл в хранилище площадки (`/v1/files`): ответ с номером
-        `id`. Его прикладывают к вызову (`compute(files={имя: id})`) и к
-        заданиям; служба получает ссылку на файл."""
+        `id`. Его прикладывают к вызову черновика (`recipes.call(files={имя:
+        id})`) и к заданиям; служба получает ссылку на файл."""
         path = Path(path)
         data = path.read_bytes()
         boundary = "looma" + uuid.uuid4().hex
@@ -569,11 +549,6 @@ class Looma:
                                           f"multipart/form-data; boundary={boundary}"},
                                  timeout=CALL_TIMEOUT_S)
         return json.loads(answer)
-
-    def computes(self, limit: int = 20) -> List[dict]:
-        """Свои вызовы прежней командой (`compute`), свежие первыми."""
-        return (get_json(self.url(f"/v1/runs?limit={int(limit)}"), key=self.key) or {}) \
-            .get("data") or []
 
     def income(self, period: str = "month") -> dict:
         """Доход автора за период (`week`, `month`, `all`): сервисы, свои
@@ -1108,8 +1083,10 @@ class Access:
 
 
 class Comfy:
-    """Граф ComfyUI: разбор, наборы узлов, файлы весов, редактор. Сам граф —
-    рецепт (`Recipes.add(graph=…, description=…)`) на модели ComfyUI площадки."""
+    """Граф ComfyUI: разбор, наборы узлов, граф вызова черновика, редактор. Сам
+    граф — рецепт (`Recipes.add(graph=…, description=…)`) на модели ComfyUI
+    площадки; его черновик зовут `Recipes.call`, веса графа — записи весов
+    (`Looma.weights`)."""
 
     def __init__(self, looma: Looma) -> None:
         self.looma = looma
@@ -1129,31 +1106,12 @@ class Comfy:
         return (get_json(self.looma.url("/api/comfyui/extensions"), key=self.looma.key)
                 or {}).get("extensions") or []
 
-    # ------------------------------------- граф без модели (прежние команды)
-    def run(self, graph: dict, *, weights: Optional[list] = None, description: str = "",
-            files: Optional[Dict[str, str]] = None) -> dict:
-        """Позвать граф на общей реплике ComfyUI (прежняя команда). Веса —
-        списком `{folder, repo, file}` или из описания графа (`description`,
-        текст `*.comfy.yaml`); `files` — входные файлы по именам, которые граф
-        грузит (base64). Ответ — вызов в очереди: `wait_run` дождётся."""
-        body: dict = {"graph": graph, "files": files or {}}
-        if weights is not None:
-            body["weights"] = weights
-        if description:
-            body["description"] = description
-        return send_json("POST", self.looma.url("/api/comfyui/runs"), body, key=self.looma.key,
-                         timeout=120)
-
-    def runs(self, limit: int = 20) -> list:
-        return (get_json(self.looma.url(f"/api/comfyui/runs?limit={int(limit)}"),
-                         key=self.looma.key) or {}).get("runs") or []
-
-    def run_status(self, run_id: str) -> dict:
-        return get_json(self.looma.url(f"/api/comfyui/runs/{_q(run_id)}"), key=self.looma.key)
-
-    def cancel_run(self, run_id: str) -> dict:
-        return send_json("POST", self.looma.url(f"/api/comfyui/runs/{_q(run_id)}/cancel"),
-                         key=self.looma.key)
+    def job_graph(self, job_id: str) -> dict:
+        """Граф вызова черновика (`cmp_…`), как его прислали (из редактора, kit,
+        API): из него делают описание вызова — `looma comfy inspect cmp_…
+        --write имя.comfy.yaml`, потом `looma recipe add имя --from
+        имя.comfy.yaml`."""
+        return get_json(self.looma.url(f"/v1/jobs/{_q(job_id)}/graph"), key=self.looma.key)
 
     # ----------------------------------------------- редактор
     def editor(self) -> dict:
@@ -1161,58 +1119,6 @@ class Comfy:
         вход — учётной записью витрины и согласием редактору (общий механизм
         прав сервисов)."""
         return send_json("POST", self.looma.url("/api/comfyui/editor"), {}, key=self.looma.key)
-
-    # ----------------------------------------------- файлы графов
-    def weights(self) -> dict:
-        """Файлы графов ComfyUI: файлы своих записей весов с папкой ComfyUI
-        (`mine`) и общий список (`platform`: записи площадки `looma/…`,
-        открытые записи авторов, веса опубликованных графов). Вызов без списка
-        весов берёт файлы загрузчиков отсюда. Записи целиком: `Looma.weights`."""
-        return get_json(self.looma.url("/api/comfyui/weights"), key=self.looma.key) or {}
-
-    def add_weight(self, ref: str, folder: str, *, revision: str = "") -> dict:
-        """Файл `владелец/репозиторий/путь` с папкой ComfyUI (`folder`) своей
-        записью весов: площадка проверит его по правилам весов и закрепит коммитом.
-        Уже заведённый закрепит заново (без `revision` на последний коммит). Ответ
-        называет запись (`entry`)."""
-        body = {"ref": ref, "folder": folder, **({"revision": revision} if revision else {})}
-        return send_json("POST", self.looma.url("/api/comfyui/weights"), body,
-                         key=self.looma.key, timeout=120)
-
-    def remove_weight(self, ref) -> dict:
-        """Закрыть свою запись с этим файлом: `автор/веса`, `владелец/репозиторий/путь`
-        или имя файла."""
-        path = urllib.parse.quote(str(ref), safe="/")
-        return send_json("DELETE", self.looma.url(f"/api/comfyui/weights/{path}"),
-                         key=self.looma.key)
-
-    def run_graph(self, run_id: str) -> dict:
-        """Граф вызова, как его прислали (из редактора, kit, API): из него
-        делают рецепт — `looma comfy inspect cmp_… --write имя.comfy.yaml`, потом
-        `looma recipe add имя --from имя.comfy.yaml`."""
-        return get_json(self.looma.url(f"/api/comfyui/runs/{_q(run_id)}/graph"), key=self.looma.key)
-
-    def output(self, run_id: str, index: int) -> bytes:
-        """Файл вызова по номеру (`outputs[].index`)."""
-        return self.looma.download(f"/api/comfyui/runs/{_q(run_id)}/outputs/{int(index)}")
-
-    def wait_run(self, run_id: str, *, on_change: Optional[Callable[[dict], None]] = None,
-                 poll_s: float = 2.0, timeout_s: float = 3600.0) -> dict:
-        """Ждать конца вызова; `on_change` слышит каждое новое состояние."""
-        deadline = time.monotonic() + timeout_s
-        last = None
-        while True:
-            doc = self.run_status(run_id)
-            seen = (doc.get("status"), doc.get("stage"), json.dumps(doc.get("at")),
-                    doc.get("phase"))
-            if seen != last and on_change is not None:
-                on_change(doc)
-            last = seen
-            if doc.get("status") in ("completed", "failed", "cancelled"):
-                return doc
-            if time.monotonic() > deadline:
-                return doc
-            time.sleep(poll_s)
 
 
 class Engines:
