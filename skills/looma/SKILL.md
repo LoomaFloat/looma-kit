@@ -4,7 +4,7 @@ description: Looma Float: с чего начать с любым проекто�
 license: MIT
 compatibility: Нужны CLI looma (github.com/LoomaFloat/looma-kit) и вход `looma login`; MCP-сервер `looma mcp` по желанию.
 metadata:
-  version: "0.9.5"
+  version: "0.9.6"
   homepage: "https://github.com/LoomaFloat/looma-kit"
 ---
 

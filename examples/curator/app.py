@@ -150,9 +150,11 @@ class Handler(BaseHTTPRequestHandler):
                 '<a class="btn" href="/">Назад</a>'))
         ref = html.escape(made["ref"])
         return self._send(200, page(
-            f'<div class="card ok">Черновик <code>{ref}</code> заведён, версия '
-            f"{made.get('version')}. Он в кабинете автора, раздел «Рецепты»: оттуда из него "
-            "делают свою модель.</div>"
+            f'<div class="card ok">Рецепт <code>{ref}</code> заведён, версия '
+            f"{made.get('version')}. Зовите его по имени, как модель: из шага <code>gpu:</code> "
+            f"своего сервиса или командой <code>looma call {ref}</code>. Пока рецепт не "
+            "опубликован, его зовёте вы и ваши сервисы. В кабинете автора, раздел «Рецепты», "
+            "ему задают надбавку к цене модели и публикуют.</div>"
             f'<a class="btn" href="{CONSOLE}/recipes/{ref}">Открыть в кабинете</a> '
             '<a class="btn" href="/">Ещё рецепт</a>'))
 

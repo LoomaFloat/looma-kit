@@ -381,14 +381,10 @@ def test_cli_parser_knows_the_new_commands():
     assert {"assess", "validate", "models", "check", "skill"} <= set(actions)
 
 
-def test_comfyui_run_states_read_plainly():
-    """Строка хода прогона: своя очередь автора отличается от занятой реплики."""
-    assert ops.run_state({"status": "queued", "stage": "queue"}) \
-        == "в очереди: реплика занята или поднимается"
-    assert ops.run_state({"status": "queued", "stage": "own_run"}) \
-        == "в очереди: ждёт, пока идёт ваше прошлое вычисление"
-    graph = {"3": {"class_type": "KSampler", "inputs": {}}}
-    assert ops.run_state({"status": "in_progress", "at": {"node": "3", "value": 5, "max": 20}},
-                         graph) == "узел 3 (KSampler), шаг 5 из 20"
-    assert ops.run_state({"status": "in_progress", "phase": "качаю веса 1 из 2: a/b"}) \
-        == "качаю веса 1 из 2: a/b"
+def test_comfyui_node_set_goes_into_a_comfyui_build():
+    """Расширение движка ComfyUI площадки подсказывает сборку ComfyUI, другое расширение
+    подсказывает сборку со своим движком."""
+    nodes = {"ref": "bob/nodes", "kind": "extension", "versions": [{"extends": "looma/comfyui"}]}
+    assert "входит в сборку ComfyUI" in cli._how_to_use(nodes)
+    other = {"ref": "bob/upper", "kind": "extension", "versions": [{"extends": "bob/echo"}]}
+    assert "входит в сборку с движком" in cli._how_to_use(other)

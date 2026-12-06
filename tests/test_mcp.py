@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 import fake_api
-from loomafloat import ops
+from loomafloat import cli, ops
 
 DEVKIT = Path(__file__).resolve().parents[1]
 
@@ -90,6 +90,25 @@ def test_handshake_tools_and_instructions(session):
     assert error and "нет" in text
     old = s.request("initialize", {"protocolVersion": "1999-01-01"})["result"]
     assert old["protocolVersion"] == "2025-06-18"
+
+
+def test_init_offers_the_templates_of_cli_help(session):
+    """`looma_init` предлагает агенту те же шаблоны, что `looma init --help`.
+    `telegram-bot` скрыт (реестр скрытого, раздел 5): по имени работает, но ни в
+    подсказке, ни в отказе его нет."""
+    s, _state, tmp = session
+    s.request("initialize", {"protocolVersion": "2025-06-18"})
+    tools = {t["name"]: t for t in s.request("tools/list")["result"]["tools"]}
+    offered = tools["looma_init"]["inputSchema"]["properties"]["template"]["enum"]
+    init = cli.parser()._subparsers._group_actions[0].choices["init"]
+    hint = next(a.help for a in init._actions if "--template" in a.option_strings)
+    shown = [name.strip() for name in hint.split(":", 1)[1].split(",")]
+    assert sorted(offered) == sorted(shown) and "telegram-bot" not in offered
+    assert set(offered) < set(ops.templates())         # каждый предложенный шаблон есть
+    error, text = s.tool("looma_init", directory=str(tmp / "x"), template="nope")
+    assert error and "hello" in text and "telegram-bot" not in text
+    error, made = s.tool("looma_init", directory=str(tmp / "bot"), template="telegram-bot")
+    assert not error and made["template"] == "telegram-bot"
 
 
 def test_agent_path_init_deploy_check_promote(session):

@@ -64,7 +64,7 @@ def test_п30_повторное_присоединение_словами():
 
 
 def test_п36_номер_kit():
-    assert loomafloat.__version__ == "0.9.5"
+    assert loomafloat.__version__ == "0.9.6"
 
 
 def test_mcp_граф_со_своим_api_и_input_идёт_в_run():

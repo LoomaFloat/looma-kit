@@ -89,7 +89,7 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "directory": {"type": "string", "description": "папка проекта (будет создана)"},
          "template": {"type": "string", "description": "шаблон",
-                      "enum": ops.templates()},
+                      "enum": list(ops.SHOWN_TEMPLATES)},
          "name": {"type": "string", "description": "имя сервиса (латиница, цифры, дефис)"}},
          "required": ["directory"]}},
     {"name": "looma_assess",

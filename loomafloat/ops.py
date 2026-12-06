@@ -21,6 +21,9 @@ from loomafloat.pack import (MANIFEST, PackError, ignored, manifest_name, pack, 
                              patterns)
 
 TEMPLATES = Path(__file__).with_name("templates")
+#: Шаблоны в подсказках: `looma init --help`, MCP `looma_init`, отказ на чужое имя.
+#: `telegram-bot` скрыт (реестр скрытого, раздел 5): по имени работает, но не предлагается.
+SHOWN_TEMPLATES = ("hello", "assistant", "image-studio", "video-studio")
 #: Шаблону нужен SDK — копия ложится в проект: сервис собирается на
 #: платформе без PyPI и без доступа к репозиторию.
 VENDOR_MARKER = ".vendor-loomafloat"
@@ -38,7 +41,7 @@ def templates() -> list:
 def init(target: Path, template: str = "hello", name: Optional[str] = None) -> dict:
     source = TEMPLATES / template
     if template not in templates():
-        raise OpError(f"шаблона {template!r} нет; есть: {', '.join(templates())}")
+        raise OpError(f"шаблона {template!r} нет; есть: {', '.join(SHOWN_TEMPLATES)}")
     target = Path(target).resolve()
     if (target / MANIFEST).exists():
         raise OpError(f"в {target} уже есть {MANIFEST}")
@@ -472,10 +475,11 @@ def entry_payload(*, name: str, repo: str = "", engine: str = "", recipe: Option
                   summary: str = "", always: bool = False, own: bool = False,
                   node: str = "", comfy: Optional[dict] = None, weights: str = "",
                   from_recipe: str = "") -> dict:
-    """Тело запроса на новую запись: одно из четырёх — свои веса (`repo` или
-    запись весов `weights`: `автор/веса[@версия]`), модель каталога с адаптером
-    (`base` и `adapter`), настройка (`base` и `preset`), граф ComfyUI (`comfy`:
-    описание и граф из `read_comfy`)."""
+    """Тело запроса на новую запись. Одно из: свои веса (`repo` или запись весов
+    `weights`: `автор/веса[@версия]`), движок автора (`engine`), модель каталога с
+    адаптером (`base` и `adapter`), модель из своего рецепта (`from_recipe`), граф
+    ComfyUI (`comfy`: описание и граф из `read_comfy`). Настройка (`preset`) это
+    рецепт: на неё отказ с подсказкой `looma recipe add`."""
     plain = bool(repo or weights) and not (base or comfy is not None or from_recipe or own
                                            or node or "/" in engine)
     if not name and not plain:
@@ -510,10 +514,9 @@ def entry_payload(*, name: str, repo: str = "", engine: str = "", recipe: Option
         return payload
     # Движок автора (`автор/движок`) может работать и без весов.
     authored = "/" in engine and not base
-    chosen = [bool(repo or weights) or authored, bool(base and adapter),
-              bool(base and preset is not None)]
     if preset is not None:
         raise EntryError(PRESET_MOVED)
+    chosen = [bool(repo or weights) or authored, bool(base and adapter)]
     if sum(chosen) != 1 or (base and repo):
         raise EntryError("что добавить? --repo владелец/модель или --weights запись (веса "
                          "HuggingFace), --base модель --adapter адаптер или --engine "
@@ -522,11 +525,6 @@ def entry_payload(*, name: str, repo: str = "", engine: str = "", recipe: Option
     payload = {"name": name}
     if summary:
         payload["summary"] = summary
-    if preset is not None and base:
-        if always or recipe or engine or own or node:
-            raise EntryError("у настройки нет своих реплик и движка: она работает на репликах "
-                             f"{base}")
-        return {**payload, "base": base, "preset": preset}
     payload.update(min_replicas=1 if always else 0, max_replicas=1)
     if own:
         payload["contours"] = ["own"]         # модель встаёт только на свои узлы автора
@@ -681,9 +679,8 @@ def inspect_lines(report: dict) -> list:
 RUN_INPUTS = {"LoadImage": ("image",), "LoadImageMask": ("image",), "LoadVideo": ("file",),
               "LoadAudio": ("audio",)}
 MAX_RUN_FILE_BYTES = 32 * 1024 * 1024
-RUN_STATES = {"queued": "в очереди", "in_progress": "идёт", "completed": "готово",
-              "failed": "ошибка", "cancelled": "снято"}
-#: Движок площадки для графа ComfyUI (прежняя команда `looma run`).
+#: Движок ComfyUI площадки: его расширения это наборы узлов, на нём же граф зовёт
+#: прежняя команда `looma run`.
 COMFY_ENGINE = "looma/comfyui"
 #: Имя приложенного файла у площадки: латиница, цифры, точка, дефис, подчёркивание.
 RUN_FILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -780,58 +777,6 @@ def comfy_inputs(graph: dict, base: Path,
                 if isinstance(value, str) and value in renamed:
                     inputs[key] = renamed[value]
     return graph, out
-
-
-def run_files(graph: dict, base: Path, named: Optional[Dict[str, str]] = None) -> Dict[str, str]:
-    """Входные файлы вызова (имя в графе → base64): названные явно (`--file
-    имя=путь`) и те, что узлы ядра грузят по имени и что лежат рядом с графом."""
-    import base64
-
-    paths = {name: Path(path) for name, path in (named or {}).items()}
-    for node in graph.values():
-        if not isinstance(node, dict):
-            continue
-        for key in RUN_INPUTS.get(str(node.get("class_type")), ()):
-            value = (node.get("inputs") or {}).get(key)
-            if isinstance(value, str) and value not in paths and "/" not in value \
-                    and (Path(base) / value).is_file():
-                paths[value] = Path(base) / value
-    out = {}
-    for name, path in paths.items():
-        try:
-            data = path.read_bytes()
-        except OSError as exc:
-            raise EntryError(f"файл {path} не прочитать: {exc.strerror or exc}") from None
-        if len(data) > MAX_RUN_FILE_BYTES:
-            raise EntryError(f"файл {path.name} больше {MAX_RUN_FILE_BYTES // 2**20} МБ")
-        out[name] = base64.b64encode(data).decode()
-    return out
-
-
-def run_state(doc: dict, graph: Optional[dict] = None) -> str:
-    """Где вызов сейчас, одной строкой."""
-    status = doc.get("status") or ""
-    if status == "queued":
-        if doc.get("stage") == "own_run":
-            return "в очереди: ждёт, пока идёт ваше прошлое вычисление"
-        return "в очереди: реплика занята или поднимается"
-    if status == "in_progress":
-        if doc.get("phase"):
-            return doc["phase"]
-        at = doc.get("at") or {}
-        if at.get("node"):
-            kind = ((graph or {}).get(str(at["node"])) or {}).get("class_type")
-            where = f"узел {at['node']}" + (f" ({kind})" if kind else "")
-            step = f", шаг {at['value']} из {at['max']}" if at.get("max") else ""
-            return f"{where}{step}"
-        return "идёт" if doc.get("stage") != "weights" else "качаю веса"
-    if status == "completed":
-        took = (doc.get("timings") or {}).get("total_s")
-        return f"готово{f' за {took:.0f} с' if isinstance(took, (int, float)) else ''}: " \
-               f"файлов {len(doc.get('outputs') or [])}"
-    if status == "failed":
-        return f"ошибка: {(doc.get('error') or {}).get('message') or 'без причины'}"
-    return RUN_STATES.get(status, status)
 
 
 RUN_ID = re.compile(r"^(run|cmp)_[0-9a-f]{8,64}$")
@@ -1250,36 +1195,6 @@ def weights_lines(doc: dict) -> list:
         lines.append("в графе файл называют так, как в списке: именем файла, а при одинаковых "
                      "именах владелец/репозиторий/файл; граф без --weights берёт их отсюда")
     return lines
-
-
-def run_lines(doc: dict) -> list:
-    """Вызов строками (`looma comfy runs <номер>`)."""
-    lines = [f"{doc['id']}: {run_state(doc)}"]
-    if doc.get("extensions"):
-        lines.append(f"  наборы узлов: {', '.join(doc['extensions'])}")
-    if doc.get("graph"):
-        lines.append(f"  граф: {doc['graph']}")
-    for item in doc.get("outputs") or []:
-        where = "просмотр" if item.get("type") == "temp" else "результат"
-        lines.append(f"  файл {item['index']}: узел {item.get('node')}, {item.get('filename')} "
-                     f"({where}, {size_text(item.get('bytes'))})")
-    for node, values in (doc.get("ui") or {}).items():
-        for key, value in values.items():
-            lines.append(f"  узел {node}, {key}: {json.dumps(value, ensure_ascii=False)[:300]}")
-    return lines
-
-
-def save_run(looma, doc: dict, out: Path) -> list:
-    """Файлы вызова в папку `out`: `<номер>_<узел>_<имя>`."""
-    out = Path(out)
-    out.mkdir(parents=True, exist_ok=True)
-    saved = []
-    for item in doc.get("outputs") or []:
-        name = Path(str(item.get("filename") or f"file{item['index']}")).name
-        target = out / f"{item['index']}_{item.get('node')}_{name}"
-        target.write_bytes(looma.comfy.output(doc["id"], item["index"]))
-        saved.append(target)
-    return saved
 
 
 # --------------------------------------------------------------- движки

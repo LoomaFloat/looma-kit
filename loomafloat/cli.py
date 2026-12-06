@@ -45,8 +45,6 @@ from loomafloat.http import LoomaError
 from loomafloat.pack import MANIFEST, PackError, manifest_name
 
 ENVIRONMENTS = ("prod", "staging")
-#: Движок площадки, расширения которого — наборы узлов ComfyUI.
-COMFYUI_ENGINE = "looma/comfyui"
 
 
 class Stop(Exception):
@@ -1615,7 +1613,7 @@ def _how_to_use(made: dict) -> str:
     if made.get("kind") != "extension":
         return (f"это сборка {ref}: модель на ней `looma model add <имя> --engine {ref}`, "
                 f"к модели сети `looma build attach <модель> {ref}`")
-    if any(v.get("extends") == COMFYUI_ENGINE for v in made.get("versions") or []):
+    if any(v.get("extends") == ops.COMFY_ENGINE for v in made.get("versions") or []):
         return (f"входит в сборку ComfyUI: `looma build add <имя> --engine looma/comfyui "
                 f"--ext {ref}`, рецепт-граф закрепляют за ней (`--build`). `looma comfy "
                 "inspect` подставляет открытые наборы сам")
@@ -2021,7 +2019,7 @@ def parser() -> argparse.ArgumentParser:
     p = command("init", cmd_init, "заготовка сервиса из шаблона")
     p.add_argument("dir", nargs="?", help="папка (по умолчанию имя шаблона)")
     p.add_argument("--template", "-t", default="hello",
-                   help="шаблон: hello, assistant, image-studio, video-studio")
+                   help="шаблон: " + ", ".join(ops.SHOWN_TEMPLATES))
     p.add_argument("--name", help="имя сервиса (по умолчанию имя папки)")
 
     p = command("sdk", cmd_sdk, "положить в проект свежую копию SDK (папка loomafloat/)")
