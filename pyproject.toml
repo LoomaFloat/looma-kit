@@ -1,6 +1,6 @@
 [project]
 name = "loomafloat"
-version = "0.10.0"
+version = "0.10.1"
 description = "Looma Float для авторов сервисов и ИИ-агентов: CLI `looma`, SDK вызовов моделей, MCP-сервер и skills переноса проектов"
 readme = "README.md"
 license = "MIT"
@@ -21,7 +21,18 @@ requires = ["hatchling>=1.24"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["loomafloat"]
+# Шаблоны `looma init` assistant, image-studio и video-studio собираются из примеров:
+# папки examples/<имя> ложатся в пакет как loomafloat/templates/<имя>. Файлы, которые
+# не берёт git (копия SDK, .env, данные запуска у себя), в пакет не идут.
+only-include = ["loomafloat", "examples/assistant", "examples/image-studio",
+                "examples/video-studio"]
+# Установка для разработки (`uv run`, `pip install -e`) кладёт в sys.path корень
+# репозитория: пакет берётся из клона, шаблоны из примеров `looma init` читает из
+# examples/. Без этой строки hatchling такую установку с переименованием папок не делает.
+dev-mode-dirs = ["."]
+
+[tool.hatch.build.targets.wheel.sources]
+"examples" = "loomafloat/templates"
 
 # Skills лежат в корне репозитория (их там читают плагин Claude Code и агенты,
 # которым папку копируют руками), а `looma skill install` берёт их из пакета.
@@ -29,7 +40,8 @@ packages = ["loomafloat"]
 "skills" = "loomafloat/skills"
 
 [tool.hatch.build.targets.sdist]
-exclude = ["/.github", "/tests", "/examples"]
+# Примеры остаются: из них колесо собирает шаблоны `looma init`.
+exclude = ["/.github", "/tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

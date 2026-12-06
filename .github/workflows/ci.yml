@@ -13,10 +13,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+      - name: пакет собирается и несёт skills и шаблоны из примеров
+        run: |
+          # Заодно кладёт hatchling в кэш uv: тесты собирают колесо без сети.
+          uv build --out-dir dist
+          python -c "import zipfile,glob,sys; names=zipfile.ZipFile(glob.glob('dist/*.whl')[0]).namelist(); need=['loomafloat/skills/looma-port/SKILL.md']+[f'loomafloat/templates/{t}/looma.yaml' for t in ('hello','assistant','image-studio','video-studio')]; sys.exit(0 if all(n in names for n in need) else 1)"
       - run: uv run --python ${{ matrix.python }} --with pytest python -m pytest -q tests
       - name: skills без лишних полей и с коротким описанием
         run: uv run --python ${{ matrix.python }} python tests/check_skills.py skills
-      - name: пакет собирается и несёт skills
-        run: |
-          uv build --wheel --out-dir dist
-          python -c "import zipfile,glob,sys; names=zipfile.ZipFile(glob.glob('dist/*.whl')[0]).namelist(); sys.exit(0 if 'loomafloat/skills/looma-port/SKILL.md' in names else 1)"

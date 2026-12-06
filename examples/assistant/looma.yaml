@@ -1,6 +1,6 @@
 # Ассистент: чат на большой модели с потоковым ответом.
-# Собран из шаблона assistant (`looma init -t assistant`).
-# Имя занято сервисом в каталоге: перед `looma dev` и `looma deploy` задайте своё.
+# Шаблон assistant: `looma init <папка> -t assistant` даёт этот код со своим именем ниже.
+# Имя примера занято его сервисом в каталоге: в копии примера задайте своё.
 name: looma-assistant
 runtime: { kind: python, python: "3.12" }
 processes:

@@ -24,8 +24,29 @@ TEMPLATES = Path(__file__).with_name("templates")
 #: Шаблоны в подсказках: `looma init --help`, MCP `looma_init`, отказ на чужое имя.
 #: `telegram-bot` скрыт (реестр скрытого, раздел 5): по имени работает, но не предлагается.
 SHOWN_TEMPLATES = ("hello", "assistant", "image-studio", "video-studio")
-#: Шаблону нужен SDK — копия ложится в проект: сервис собирается на
-#: платформе без PyPI и без доступа к репозиторию.
+#: Шаблоны из примеров: код сервисов каталога лежит один раз, в `examples/<имя>`
+#: репозитория. Сборка колеса кладёт эти папки в `templates/` пакета (pyproject.toml),
+#: в клоне репозитория `looma init` берёт их прямо из `examples/`.
+EXAMPLE_TEMPLATES = ("assistant", "image-studio", "video-studio")
+EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
+#: Что остаётся в папке примера от запуска у себя и в заготовку не идёт: копия SDK,
+#: секреты `looma dev`, данные и галереи без бакета (их же не берёт git).
+LEFTOVERS = ("loomafloat", ".env", "data", "gallery", "videos")
+#: Мусор в любой папке шаблона: кэш Python и служебный файл Finder.
+JUNK = ("__pycache__", ".DS_Store")
+#: Заготовка из примера не уносит страницу сервиса каталога: иначе `looma publish`
+#: без правок отправит на модерацию её копию. Поэтому `looma init` у шаблона из
+#: примера убирает имя площадки из заголовка страницы, не кладёт иконку, убирает
+#: описание из `listing` (с комментарием о его абзацах), прячет поле `icon` в
+#: подсказку и убирает строки манифеста о самом примере. Код примера остаётся как есть.
+EXAMPLE_BRAND = " · Looma Float"
+EXAMPLE_ONLY_FILES = ("icon.png",)
+EXAMPLE_ONLY_COMMENTS = ("# Шаблон ", "# Имя примера занято",
+                         "# Витрина сохраняет переносы строк")
+ICON_HINT = "# icon: icon.png       # PNG, JPEG или WebP до 256 КБ"
+#: Шаблону нужен SDK, поэтому копия ложится в проект: сервис собирается на
+#: платформе без PyPI и без доступа к репозиторию. Метка в папке шаблона или
+#: импорт SDK в его коде (`missing_sdk`, так у шаблонов из примеров).
 VENDOR_MARKER = ".vendor-loomafloat"
 VENDORED = ("__init__.py", "client.py", "config.py", "http.py")
 
@@ -35,38 +56,80 @@ class OpError(RuntimeError):
 
 
 def templates() -> list:
-    return sorted(p.name for p in TEMPLATES.iterdir() if p.is_dir())
+    found = {p.name for p in TEMPLATES.iterdir() if p.is_dir()}
+    found.update(t for t in EXAMPLE_TEMPLATES if (EXAMPLES / t).is_dir())
+    return sorted(found)
+
+
+def template_dir(template: str) -> Path:
+    """Папка шаблона: в установленном пакете все шаблоны в `templates/`, в клоне
+    репозитория шаблоны из примеров в `examples/`."""
+    inside = TEMPLATES / template
+    return inside if inside.is_dir() else EXAMPLES / template
 
 
 def init(target: Path, template: str = "hello", name: Optional[str] = None) -> dict:
-    source = TEMPLATES / template
     if template not in templates():
         raise OpError(f"шаблона {template!r} нет; есть: {', '.join(SHOWN_TEMPLATES)}")
+    source = template_dir(template)
     target = Path(target).resolve()
     if (target / MANIFEST).exists():
         raise OpError(f"в {target} уже есть {MANIFEST}")
     name = (name or target.name).lower()
     target.mkdir(parents=True, exist_ok=True)
     written = []
+    example = template in EXAMPLE_TEMPLATES
     for path in sorted(source.rglob("*")):
-        if "__pycache__" in path.relative_to(source).parts:
-            continue  # кэш Python остаётся от проверки шаблона, в проект он не нужен
+        parts = path.relative_to(source).parts
+        if parts[0] in LEFTOVERS or any(p in JUNK for p in parts) or path.suffix == ".pyc":
+            continue  # следы запуска примера у себя и мусор в проект не нужны
         destination = target / path.relative_to(source)
         if path.is_dir():
             destination.mkdir(parents=True, exist_ok=True)
             continue
-        if path.name == VENDOR_MARKER:
+        if path.name == VENDOR_MARKER or (example and parts[0] in EXAMPLE_ONLY_FILES):
             continue
         try:
             text = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             shutil.copy2(path, destination)
         else:
-            destination.write_text(text.replace("{{name}}", name), encoding="utf-8")
+            text = text.replace("{{name}}", name)
+            if example:
+                text = text.replace(EXAMPLE_BRAND, "")
+            if parts == (MANIFEST,):
+                # Имя сервиса новое: у шаблона из примера там стоит имя его сервиса в каталоге.
+                text = re.sub(r"(?m)^name:.*$", lambda _m: f"name: {name}", text, count=1)
+                if example:
+                    text = _manifest_from_example(text)
+            destination.write_text(text, encoding="utf-8")
         written.append(destination.relative_to(target).as_posix())
-    if (source / VENDOR_MARKER).exists():
+    if (source / VENDOR_MARKER).exists() or missing_sdk(target):
         written += vendor(target)
     return {"directory": str(target), "name": name, "template": template, "files": written}
+
+
+def _manifest_from_example(text: str) -> str:
+    """Манифест заготовки из манифеста примера: без строк о самом примере, без
+    описания страницы сервиса (блок `description: |` целиком), поле `icon`
+    подсказкой."""
+    kept, block = [], None
+    for line in text.splitlines(keepends=True):
+        indent = len(line) - len(line.lstrip(" "))
+        if block is not None:
+            if not line.strip() or indent > block:
+                continue                       # строка или пустая строка описания
+            block = None
+        stripped = line.strip()
+        if stripped.startswith(EXAMPLE_ONLY_COMMENTS):
+            continue
+        if stripped == "description: |":
+            block = indent
+            continue
+        if stripped == "icon: icon.png":
+            line = " " * indent + ICON_HINT + "\n"
+        kept.append(line)
+    return "".join(kept)
 
 
 def vendor(target: Path) -> list:

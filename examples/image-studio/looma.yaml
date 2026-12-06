@@ -1,6 +1,6 @@
 # Студия изображений: генерация, правка и галерея в своём бакете.
-# Собрана из шаблона image-studio (`looma init -t image-studio`).
-# Имя занято сервисом в каталоге: перед `looma dev` и `looma deploy` задайте своё.
+# Шаблон image-studio: `looma init <папка> -t image-studio` даёт этот код со своим именем ниже.
+# Имя примера занято его сервисом в каталоге: в копии примера задайте своё.
 name: looma-studio
 runtime: { kind: python, python: "3.12" }
 processes:

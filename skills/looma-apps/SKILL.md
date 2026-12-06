@@ -4,7 +4,7 @@ description: Сервисы на площадке Looma Float. Деплой, sta
 license: MIT
 compatibility: Нужны CLI looma (github.com/LoomaFloat/looma-kit) и вход `looma login`; MCP-сервер `looma mcp` по желанию.
 metadata:
-  version: "0.10.0"
+  version: "0.10.1"
   homepage: "https://github.com/LoomaFloat/looma-kit"
 ---
 
@@ -222,7 +222,11 @@ input }] }` (инструменты для ИИ-агентов: POST на `path`
 `looma_init` / `looma init <папка> -t <шаблон>`: `hello`, `assistant` (чат на большой
 модели), `image-studio` (генерация, правка и галерея в бакете, у каждого
 клиента своя), `video-studio` (ролик по описанию: задание выполняется на платформе,
-готовый ролик сохраняется в бакет, событие `video`). Шаблоны со SDK кладут его копию в
+готовый ролик сохраняется в бакет, событие `video`). Последние три дают код сервисов
+каталога из `examples/` looma-kit с новым именем в `looma.yaml`. Описания и иконки в
+`listing` у заготовки нет: до `looma publish` задай свои (и `title`, `summary`).
+`access: clients` пускает на staging только вошедших на витрине, поэтому проверяй
+`looma check --env staging`. Шаблоны со SDK кладут его копию в
 `loomafloat/`. После обновления CLI обновить копию командой `looma sdk` в папке проекта.
 
 ## Частые причины

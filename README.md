@@ -17,9 +17,9 @@
 | skill **`looma-apps`** | работа с сервисом на Looma Float: деплой, логи, откат, секреты, модели, статистика, публикация |
 | skill **`looma-engine`** | свой код на видеокарте: движок, проверка на своём узле без ревью, модель на нём, ревью для сети |
 | CLI **`looma`** | все действия из терминала; на нём работают все skills. Справка: [docs/cli.md](docs/cli.md) |
-| MCP-сервер **`looma mcp`** | те же действия в виде 51 инструмента для агента. Справка: [docs/mcp.md](docs/mcp.md) |
+| MCP-сервер **`looma mcp`** | те же действия инструментами для агента. Список и правила: [docs/mcp.md](docs/mcp.md) |
 | SDK **`loomafloat`** | вызовы моделей Looma Float из кода на Python, без зависимостей. Справка: [docs/sdk.md](docs/sdk.md) |
-| примеры **`examples/`** | код пяти сервисов из каталога: ассистент, студия изображений, видеостудия, раскадровка и учебный куратор рецептов (вход через Looma с правами). Список: [examples/README.md](examples/README.md) |
+| примеры **`examples/`** | код пяти сервисов из каталога: ассистент, студия изображений, видеостудия, раскадровка и учебный куратор рецептов (вход через Looma с правами). Первые три ещё и шаблоны `looma init -t`. Список: [examples/README.md](examples/README.md) |
 
 Skills сделаны в открытом формате [Agent Skills](https://agentskills.io): их читают
 Claude Code, Cursor, OpenAI Codex, GitHub Copilot, Gemini CLI и другие агенты.
@@ -95,7 +95,7 @@ looma whoami     # проверка
 Агенту нужны две части: **skills** (как действовать) и **MCP-сервер** (инструменты).
 MCP необязателен: без него агент выполняет те же действия командами `looma` в терминале.
 
-`looma skill install` копирует оба skill туда, где агент их читает. Без `--project` они
+`looma skill install` копирует skills туда, где агент их читает. Без `--project` они
 ложатся в домашний каталог (для всех проектов), с `--project` в текущий проект (можно
 положить в git и поделиться с командой).
 
@@ -399,13 +399,8 @@ python3 skills/looma-port/scripts/assess.py path/to/project   # без уста�
 
 ## Инструменты MCP
 
-`looma_whoami`, `looma_apps`, `looma_status`, `looma_assess`, `looma_validate`,
-`looma_models`, `looma_init`, `looma_deploy`, `looma_releases`, `looma_logs`,
-`looma_check`, `looma_promote`, `looma_rollback`, `looma_stop`, `looma_restart`,
-`looma_secrets_list`, `looma_secrets_set`, `looma_stats`, `looma_publish`,
-`looma_listing`, `looma_unpublish`, `looma_destroy`.
-
-Что делает каждый и какое правило сервер даёт агенту: [docs/mcp.md](docs/mcp.md).
+Все инструменты сервера `looma mcp`, их аргументы и правила, которые сервер даёт агенту:
+[docs/mcp.md](docs/mcp.md).
 
 ## Что умеет площадка
 
@@ -432,14 +427,21 @@ Redis и других баз кроме Postgres, выхода наружу на
 looma-kit/
 ├── .claude-plugin/          плагин и каталог для Claude Code
 ├── .mcp.json                MCP-сервер плагина: команда `looma mcp`
+├── .github/workflows/       тесты и сборка пакета; zip каждого skill к выпуску
 ├── skills/
 │   ├── looma/               SKILL.md, references/: что перед тобой и что даст площадка
-│   ├── looma-port/          SKILL.md, references/, scripts/assess.py
+│   ├── looma-port/          SKILL.md, references/: манифест, площадка, рецепты переноса;
+│   │                        scripts/assess.py
 │   ├── looma-apps/          SKILL.md
 │   └── looma-engine/        SKILL.md, references/: договор движка, каркасы, переделка кода
-├── loomafloat/              CLI, SDK и MCP-сервер (пакет Python)
-├── docs/                    справка: cli.md, sdk.md, mcp.md
-├── examples/                код четырёх сервисов из каталога
+├── loomafloat/              CLI, SDK и MCP-сервер (пакет Python);
+│                            templates/: шаблоны без примера (hello)
+├── docs/                    справка: cli.md, sdk.md, mcp.md, own-models.md, recipes.md,
+│                            builds.md, engines.md
+├── examples/                код пяти сервисов из каталога; assistant, image-studio и
+│                            video-studio сборка кладёт в пакет шаблонами `looma init`
+├── engines/                 образцы движков (echo, llm, own-api, движки-образы *-box) и
+│                            расширение echo-upper
 └── tests/
 ```
 
@@ -447,11 +449,12 @@ looma-kit/
 
 ```bash
 uv run --with pytest python -m pytest tests     # тесты
+uv build --out-dir dist                          # пакет: skills и шаблоны из examples/
 claude plugin validate .                         # проверка плагина и skills
 claude --plugin-dir .                            # плагин из этой папки, без установки
 ```
 
-Выпуск: поднять версию в `pyproject.toml`, `loomafloat/__init__.py`,
+Выпуск: поднять версию в `pyproject.toml`, `uv.lock`, `loomafloat/__init__.py`,
 `.claude-plugin/plugin.json` и `metadata.version` всех `SKILL.md`, поставить тег
 `vX.Y.Z`. GitHub Actions соберёт zip каждого skill и приложит их к релизу. Пользователи плагина получают обновление, когда меняется версия в
 `plugin.json`.

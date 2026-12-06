@@ -504,7 +504,7 @@ def make_handler(state: State):
                     # файлами; граф вызова отдаёт `/v1/jobs/{id}/graph`.
                     run_id = f"cmp_{len(runs) + 1:024d}"
                     state.__dict__.setdefault("run_graphs", {})[run_id] = item["graph"]
-                    runs[run_id] = {"id": run_id, "object": "job", "type": "compute",
+                    runs[run_id] = {"id": run_id, "object": "job", "type": "recipe",
                                     "comfy": True, "status": "queued", "progress": None,
                                     "created_at": len(runs) + 1, "started_at": None,
                                     "finished_at": None, "error": "", "result": None,
@@ -515,7 +515,7 @@ def make_handler(state: State):
                                                "files": sorted(given.get("files") or {})}}
                     return self._send(200, self._public(runs[run_id]))
                 run_id = f"cmp_{len(runs) + 1}"
-                runs[run_id] = {"id": run_id, "object": "job", "type": "compute",
+                runs[run_id] = {"id": run_id, "object": "job", "type": "recipe",
                                 "status": "queued", "progress": None,
                                 "created_at": len(runs) + 1,
                                 "error": "", "result": None, "polls": 0, "body": given,

@@ -57,7 +57,7 @@ class St:
                                     "bytes": 11, "url": "/v1/jobs/run_json/content"},
                          "detail": {"model": "anna/api", "method": "POST", "path": "/"}},
             # Черновик графа: url (JSON ComfyUI) и выходы файлами.
-            "cmp_graph": {"id": "cmp_graph", "object": "job", "type": "compute",
+            "cmp_graph": {"id": "cmp_graph", "object": "job", "type": "recipe",
                           "status": "succeeded", "progress": 100,
                           "result": {"status": 200, "content_type": "application/json",
                                      "bytes": 30, "url": "/v1/jobs/cmp_graph/content",
@@ -407,21 +407,21 @@ def test_detach_по_имени_старый_сервер(srv, capsys):
 
 
 # ------------------------------------------------------------ номер kit
-def test_номер_0100_везде(srv, capsys):
+def test_номер_0101_везде(srv, capsys):
     kit = Path(loomafloat.__file__).resolve().parent.parent
-    assert loomafloat.__version__ == "0.10.0"
-    assert http.USER_AGENT == "loomafloat/0.10.0"
-    assert 'version = "0.10.0"' in (kit / "pyproject.toml").read_text()
-    assert 'name = "loomafloat"\nversion = "0.10.0"' in (kit / "uv.lock").read_text()
-    assert json.loads((kit / ".claude-plugin/plugin.json").read_text())["version"] == "0.10.0"
+    assert loomafloat.__version__ == "0.10.1"
+    assert http.USER_AGENT == "loomafloat/0.10.1"
+    assert 'version = "0.10.1"' in (kit / "pyproject.toml").read_text()
+    assert 'name = "loomafloat"\nversion = "0.10.1"' in (kit / "uv.lock").read_text()
+    assert json.loads((kit / ".claude-plugin/plugin.json").read_text())["version"] == "0.10.1"
     for skill in (kit / "skills").glob("*/SKILL.md"):
-        assert 'version: "0.10.0"' in skill.read_text(), skill
+        assert 'version: "0.10.1"' in skill.read_text(), skill
     code, out, err = run(capsys, "job", "image_abc")
     base, st = srv
-    assert {ua for *_x, ua in st.calls} == {"loomafloat/0.10.0"}
+    assert {ua for *_x, ua in st.calls} == {"loomafloat/0.10.1"}
     with pytest.raises(SystemExit):
         cli.main(["--version"])
-    assert capsys.readouterr().out.strip() == "looma 0.10.0"
+    assert capsys.readouterr().out.strip() == "looma 0.10.1"
 
 
 def test_совет_обновить_kit_велит_заново_поставить_skills():
