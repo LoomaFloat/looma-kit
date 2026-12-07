@@ -62,6 +62,9 @@ INSTRUCTIONS = """Looma Float размещает сервисы, рецепты 
    автора без ревью; проверка: looma_model_add на этом движке, затем
    looma_call. В сеть и другим авторам только после ревью (looma_engine_submit
    с папкой движка, по просьбе пользователя; GitHub не нужен, но можно).
+   Движок с блоком topology (реплика из нескольких рангов): у себя без узлов
+   его запускает `looma engine run <папка>` в терминале; на свои узлы
+   looma_model_check и looma_model_add с own_nodes, ранги разложатся по ним.
 10. Узлы: looma_node_connect даёт команду с ключом. Ключ не пересказывай; команду
    запускает пользователь на машине с видеокартой (или ты, если он попросил и
    это его машина). Делиться узлом с сетью и выбирать принимаемый код может
@@ -158,7 +161,8 @@ TOOLS = [
                     "summary, cards, surcharge (копейки по единицам: price_in, price_out, "
                     "price_image, price_second, price_call; {} убирает) своей сборки или движка; "
                     "attach: присоединить сборку к модели (own=true и name: своя сборка на своих "
-                    "узлах, отвечает только автору), только по слову автора; повторное "
+                    "узлах, отвечает только автору), только по слову автора. topology у "
+                    "сборки: её движок работает репликой из нескольких рангов. Повторное "
                     "отвечает имеющейся строкой; detach: отцепить (владелец модели; от модели "
                     "площадки тот, кто присоединил, и администратор). Аргументы: list (model), show и set (ref), add (ref, "
                     "engine, extensions, summary, cards, surcharge), attach (model, build, "
@@ -189,7 +193,10 @@ TOOLS = [
                     "графа ComfyUI) проверяет граф, входы, выход, веса, память и род вызова; сам граф "
                     "потом заводят рецептом (looma_recipe add с graph). С движком автора "
                     "(engine вида автор/движок) repo нужен, только если движок работает с "
-                    "весами: тогда проверяется, есть ли узлы, на которых движок встанет.",
+                    "весами: тогда проверяется, есть ли узлы, на которых движок встанет. У "
+                    "движка с топологией (topology в ответе) ranks говорит, сколько рангов "
+                    "выбрано и почему, что встало на каждый ранг и сколько памяти нужно карте "
+                    "ранга; stages тогда число рангов. own_nodes и node проверяют свои узлы.",
      "inputSchema": {"type": "object", "properties": {
          "repo": {"type": "string", "description": "репозиторий: владелец/модель"},
          "weights": {"type": "string", "description": "запись весов вместо repo: автор/веса, "
@@ -199,7 +206,11 @@ TOOLS = [
                                                     "описанию *.comfy.yaml (graph, output, "
                                                     "inputs, weights); черновик даёт "
                                                     "looma_comfy_inspect"},
-         "recipe": {"type": "object", "description": "параметры движка, если нужны"}}}},
+         "recipe": {"type": "object", "description": "параметры движка, если нужны"},
+         "own_nodes": {"type": "boolean", "description": "проверить только свои узлы автора, "
+                                                         "как у looma_model_add с own_nodes"},
+         "node": {"type": "string", "description": "движок автора: проверить один свой "
+                                                   "узел, все ранги на нём"}}}},
     {"name": "looma_model_add",
      "description": "Добавить модель в каталог. Одни веса дают одну модель: сначала "
                     "looma_models с query (адрес весов); если модель есть, отказ 409 "
@@ -280,7 +291,9 @@ TOOLS = [
                     "работает только на узлах этой учётной записи и не видна другим авторам. "
                     "Дальше looma_model_add с engine `автор/движок` (или looma_model_set с "
                     "engine_version), затем looma_call. Для сети и других авторов нужен "
-                    "looma_engine_submit.",
+                    "looma_engine_submit. У движка с топологией (topology у версии) реплика "
+                    "из нескольких рангов: модель на свои узлы ставится с own_nodes, ранги "
+                    "раскладываются по ним; до этого looma_model_check с own_nodes.",
      "inputSchema": {"type": "object", "properties": {
          "directory": {"type": "string", "description": "папка движка"}},
          "required": ["directory"]}},
@@ -843,7 +856,8 @@ class Server:
                 "models": [ops.entry_row(e) for e in doc["services"]]}
 
     def looma_model_check(self, repo: str = "", engine: str = "",
-                          recipe: Optional[dict] = None, comfy: str = "", weights: str = ""):
+                          recipe: Optional[dict] = None, comfy: str = "", weights: str = "",
+                          own_nodes: bool = False, node: str = ""):
         if comfy:
             found = self.looma.entries.check({**(recipe or {}), **ops.read_comfy(comfy)})
             return {k: found.get(k) for k in ("engine", "model", "weights", "fits", "nodes_fit",
@@ -854,9 +868,15 @@ class Server:
         found = self.looma.entries.check({**(recipe or {}), **({"repo": repo} if repo else {}),
                                           **({"weights": ops.weight_ref(self.looma, weights)}
                                              if weights else {}),
-                                          **({"engine": engine} if engine else {})})
-        return {k: found.get(k) for k in ("engine", "model", "weights", "fits", "stages",
-                                          "nodes_fit", "error")}
+                                          **({"engine": engine} if engine else {}),
+                                          **({"contours": ["own"]} if own_nodes else {}),
+                                          **({"own_node": node} if node else {})})
+        out = {k: found.get(k) for k in ("engine", "model", "weights", "fits", "stages",
+                                         "nodes_fit", "error")}
+        if found.get("topology"):
+            out.update(topology=found["topology"], ranks=found.get("ranks"),
+                       topology_text=ops.topology_text(found["topology"]))
+        return out
 
     def looma_model_add(self, name: str = "", repo: str = "", engine: str = "",
                         recipe: Optional[dict] = None, base: str = "", adapter: str = "",
@@ -905,6 +925,18 @@ class Server:
         self._need_handle()
         data, kind, files = ops.pack_engine(Path(directory))
         made = self.looma.engines.try_archive(data, kind=kind)
+        shape = next((v.get("topology") for v in made.get("versions") or []
+                      if v.get("number") == made.get("submitted")), None)
+        if kind == "engine" and ops.topology_text(shape):
+            return {**made, "files": len(files), "topology": shape,
+                    "next": (f"версия {made.get('submitted')} без ревью, только на своих "
+                             f"узлах; {ops.topology_text(shape)}. Проверка без запуска: "
+                             f"looma_model_check с engine {made['ref']} и own_nodes. Модель: "
+                             f"looma_model_add с engine {made['ref']} и own_nodes (ранги "
+                             "встанут на свои узлы: на один, если хватает карт, или на "
+                             f"несколько), затем looma_call. Или looma_model_set с "
+                             f"engine_version {made.get('submitted')}. У себя без узлов: "
+                             f"`looma engine run {directory}` в терминале пользователя")}
         return {**made, "files": len(files),
                 "next": (f"версия {made.get('submitted')} без ревью, только на своих узлах. "
                          f"Модель: looma_model_add с engine {made['ref']} (или looma_model_set "

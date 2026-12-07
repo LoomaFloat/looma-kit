@@ -211,11 +211,16 @@ def make_handler(state: State):
                         manifest = tar.extractfile("engine/looma-extension.yaml") \
                             if "engine/looma-extension.yaml" in names else None
                         comfy = bool(manifest) and b"extends: comfyui" in manifest.read()
+                        engine_text = tar.extractfile("engine/looma-engine.yaml").read() \
+                            if "engine/looma-engine.yaml" in names else b""
+                    # Топология версии, как её отдаёт площадка: блок topology манифеста.
+                    shape = ({"ranks": {"min": 2, "max": 4}, "cards": 1, "weights": "split"}
+                             if b"topology:" in engine_text else None)
                     state.engine_archives = getattr(state, "engine_archives", []) + [names]
                 elif len(doc.get("commit") or "") != 40:
                     return self._error(400, "commit: коммит целиком, 40 знаков")
                 else:
-                    comfy = False
+                    comfy, shape = False, None
                 kind = doc.get("kind") or "engine"
                 name = ("kjnodes" if comfy else "upper") if kind == "extension" else "echo"
                 ref = f"{state.handle}/{name}"
@@ -237,7 +242,11 @@ def make_handler(state: State):
                     "contours": ["own"] if own else [],
                     "source": source, "fee": doc.get("fee") or {},
                     "extends": ("looma/comfyui" if comfy else f"{state.handle}/echo")
-                    if kind == "extension" else None})
+                    if kind == "extension" else None,
+                    **({"topology": shape} if kind == "engine"
+                       else {}),
+                    **({} if shape or kind != "engine"
+                       else {"topology": {"ranks": {"min": 1, "max": 1}, "cards": 1}})})
                 if own:
                     layer["own"] = number
                 return self._send(200, {**layer, "submitted": number})
@@ -570,6 +579,18 @@ def make_handler(state: State):
                                   "vram_gib": 10.4, "weights": []},
                         "recipe": {"engine": "comfyui", "kind": "image"}})
                 if "/" in doc.get("engine", ""):
+                    ranks = getattr(state, "check_ranks", None)
+                    if ranks is not None:
+                        # Движок с топологией: ранги без имён чужих узлов.
+                        fits = ranks.get("chosen") is not None
+                        return self._send(200, {
+                            "engine": doc["engine"], "model": {}, "flags": {}, "fits": fits,
+                            "stages": ranks.get("chosen"), "nodes_fit": 2 if fits else 0,
+                            "weights": None, "ranks": ranks,
+                            "topology": {"ranks": {"min": 2, "max": 4}, "cards": 1,
+                                         "weights": "split"},
+                            "error": "" if fits else
+                            f"Сейчас ранги движка в сети не встают: {ranks['why']}"})
                     return self._send(200, {"engine": doc["engine"], "model": {}, "flags": {},
                                             "fits": True, "stages": 1, "nodes_fit": 1,
                                             "error": "", "weights": None})

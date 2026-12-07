@@ -455,6 +455,9 @@ def entry_row(entry: dict) -> dict:
     row["own_nodes"] = list((entry.get("passport") or {}).get("contours") or []) == ["own"]
     if recipe.get("own_node"):
         row["node"] = recipe["own_node"]
+    if topology_text(entry.get("topology")):
+        # Движок с топологией: реплика из нескольких рангов, встаёт целиком.
+        row["topology"] = entry["topology"]
     if entry.get("engine_update"):
         row["engine_update"] = entry["engine_update"]
     if entry.get("weights_update"):
@@ -929,6 +932,63 @@ def build_surcharge(surcharge: dict) -> str:
     return "надбавка за закрепление: " + ", ".join(parts) if parts else "без надбавки"
 
 
+def _cards_word(count: int) -> str:
+    tail = count % 100
+    if 11 <= tail <= 14 or count % 10 in (0, 5, 6, 7, 8, 9):
+        return f"{count} карт"
+    return f"{count} карте" if count % 10 == 1 else f"{count} карты"
+
+
+def topology_text(topology: Optional[dict]) -> str:
+    """Топология движка строкой: сколько рангов, карт на ранг, как делятся
+    веса. Пусто у реплики из одного ранга на одной карте: так работает любой
+    движок без блока topology."""
+    if not topology:
+        return ""
+    ranks = topology.get("ranks") or 1
+    if isinstance(ranks, dict):
+        low, high = int(ranks.get("min") or 1), int(ranks.get("max") or ranks.get("min") or 1)
+    else:
+        low = high = int(ranks)
+    cards = int(topology.get("cards") or 1)
+    if high <= 1 and cards <= 1:
+        return ""
+    parts = [f"рангов {low}" if low == high else f"рангов от {low} до {high}"]
+    parts.append(f"по {_cards_word(cards)} на ранг" if cards > 1 else "по карте на ранг")
+    if topology.get("weights") == "split":
+        parts.append("веса делятся между рангами")
+    elif topology.get("weights") == "whole":
+        parts.append("веса целиком на каждом ранге")
+    return ", ".join(parts)
+
+
+def ranks_lines(ranks: Optional[dict]) -> list:
+    """Раскладка рангов из проверки модели (`looma model check`): сколько
+    рангов выбрано и почему, что встало на каждый. Имён чужих узлов в ответе
+    площадки нет."""
+    if not ranks:
+        return []
+    lines = []
+    if ranks.get("why"):
+        lines.append(f"  {ranks['why']}")
+    need = ranks.get("need_gib")
+    if need:
+        lines.append(f"  на карту ранга нужно {need} ГиБ"
+                     + (f" (веса {ranks['weights_gib']} ГиБ на всю реплику)"
+                        if ranks.get("weights_gib") else ""))
+    for row in ranks.get("rows") or []:
+        if row.get("fits"):
+            cards = row.get("cards")
+            lines.append(f"  ранг {row['rank']}: встаёт"
+                         + (f" на узле {row['node_id']}" if row.get("node_id") else "")
+                         + (f", карт {cards}" if cards else ", на процессоре"))
+        else:
+            lines.append(f"  ранг {row['rank']}: не встаёт: {row.get('why') or 'нет узла'}")
+    for note in ranks.get("notes") or []:
+        lines.append(f"  {note}")
+    return lines
+
+
 def build_line(row: dict) -> str:
     """Сборка одной строкой: имя, из чего она, на каких картах, чья."""
     parts = []
@@ -948,6 +1008,8 @@ def build_line(row: dict) -> str:
         parts.append(build_surcharge(row["surcharge"]))
     if row.get("review") == "own":
         parts.append("без ревью, только ваши узлы")
+    if topology_text(row.get("topology")):
+        parts.append(topology_text(row["topology"]))
     models = row.get("models") or []
     if models:
         parts.append(f"моделей {len(models)}")
@@ -972,6 +1034,8 @@ def build_lines(row: dict) -> list:
     if row.get("cancelled"):
         lines.append(f"  отменена администратором: {row['cancelled']}")
     lines.append(f"  карты: {row.get('cards') or 'автор не указал'}")
+    if topology_text(row.get("topology")):
+        lines.append(f"  топология: {topology_text(row['topology'])}; вызовы принимает ранг 0")
     lines.append(f"  {build_surcharge(row.get('surcharge') or {})}")
     models = row.get("models") or []
     lines.append(f"  модели: {', '.join(models)}" if models else "  моделей на ней пока нет")
@@ -1190,6 +1254,8 @@ def layer_lines(layer: dict) -> list:
         if fee_text(version.get("fee")):
             line += f", доля: {fee_text(version.get('fee'))}"
         lines.append(line)
+        if topology_text(version.get("topology")):
+            lines.append(f"    топология: {topology_text(version['topology'])}")
         if version.get("note"):
             lines.append(f"    {version['note']}" if version.get("form") == "image"
                          else f"    ревью: {version['note']}")

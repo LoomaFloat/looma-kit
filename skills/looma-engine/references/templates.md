@@ -85,7 +85,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:                                   # noqa: N802
         url = urlsplit(self.path)
         if url.path == "/health":
-            return self._send(200 if STATE["ready"] else 503, b"{}")
+            # Площадка ждёт 200 и {"status": "ok"}: без него модель «грузится».
+            return self._send(200, b'{"status": "ok"}') if STATE["ready"] else \
+                self._send(503, b'{"status": "loading"}')
         if url.path.startswith("/jobs/"):                       # опрос долгого задания
             job = JOBS.get(url.path.split("/")[2])
             if job is None:
@@ -150,6 +152,49 @@ if __name__ == "__main__":
 Возьми [engines/llm](https://github.com/LoomaFloat/looma-kit/tree/main/engines/llm) и
 поменяй загрузку и генерацию. Обязательно: `usage` в ответе и в последнем событии потока,
 `model` равно `LOOMA_MODEL_ID`, поток кончается `data: [DONE]`.
+
+## Ранги (топология)
+
+Скелет ранга движка с `topology`: то, что общее у любого движка из нескольких рангов.
+Целиком: [engines/ring](https://github.com/LoomaFloat/looma-kit/tree/main/engines/ring)
+и [engines/layers](https://github.com/LoomaFloat/looma-kit/tree/main/engines/layers).
+
+```python
+RANK = int(os.environ.get("LOOMA_RANK") or 0)
+SIZE = int(os.environ.get("LOOMA_GROUP_SIZE") or 1)
+CHANNEL = os.environ.get("LOOMA_AGENT_URL", "").rstrip("/")
+TASK = os.environ.get("LOOMA_TASK_ID", "")
+INBOX = queue.Queue()              # сообщения соседей: считаем в своём потоке
+PEERS = set()                      # у ранга 0: кто из остальных готов
+
+
+def send(rank: int, body: bytes) -> None:
+    request = urllib.request.Request(f"{CHANNEL}/send", data=body, method="POST", headers={
+        "Content-Type": "application/octet-stream", "X-Looma-Task": TASK,
+        "X-Looma-To-Rank": str(rank)})
+    with urllib.request.urlopen(request, timeout=30) as answer:
+        assert answer.status == 202          # принято, а не доставлено
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if self.path == "/looma/message":    # от соседа: ответить сразу
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            INBOX.put((int(self.headers.get("X-Looma-From-Rank") or -1), body))
+            self.send_response(202); self.send_header("Content-Length", "0"); self.end_headers()
+            return
+        if RANK != 0:                        # вызовы идут только рангу 0
+            ...                              # 404
+        ...                                  # вызов: своя доля работы, дальше соседу
+
+    def do_GET(self):                        # /health
+        whole = STATE["ready"] and (RANK != 0 or PEERS >= set(range(1, SIZE)))
+        ...                                  # 200 и {"status": "ok"} при whole, иначе 503
+```
+
+Ранги после 0 после загрузки шлют рангу 0 «готов» раз в несколько секунд; ранг 0 кладёт
+номер в `PEERS`. Ранг 0 ждёт ответа соседа событием с пределом (`TimeoutError` → ответ
+504): соседний ранг мог упасть, и тогда площадка поднимет реплику заново целиком.
 
 ## FastAPI вместо стандартной библиотеки
 

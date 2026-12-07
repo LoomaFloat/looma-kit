@@ -1238,7 +1238,7 @@ def test_голая_engine_печатает_подкоманды_а_list_убр�
     assert code == 0
     for action in ("try", "submit", "show", "open", "close", "code"):
         assert action in out
-    assert "{try,submit,show,open,close,code}" in out and "list:" not in out
+    assert "{run,try,submit,show,open,close,code}" in out and "list:" not in out
     assert "looma build list" in out
     with pytest.raises(SystemExit) as refused:
         run(capsys, "engine", "list")

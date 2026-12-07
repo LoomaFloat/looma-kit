@@ -12,6 +12,7 @@
     looma publish                  карточку и цены — в маркетплейс (через модерацию)
     looma model add …              своя модель в каталоге: веса или адаптер
     looma recipe add …             рецепт: настройка поверх модели или граф ComfyUI, зовут по имени
+    looma engine run [папка]       ранги движка у себя, с каналом вместо агента
     looma engine try [папка]       свой движок на своих узлах, без ревью
     looma engine submit [папка]    версия движка из папки на ревью, для сети
     looma engine submit …          свой движок: версия из репозитория на ревью площадки
@@ -278,6 +279,9 @@ def _model_lines(entry: dict) -> list:
         lines.append(f"  описание: {row['summary']}")
     if row.get("engine"):
         lines.append(f"  движок: {row['engine']}, версия {row.get('engine_version')}")
+    if ops.topology_text(entry.get("topology")):
+        lines.append(f"  топология движка: {ops.topology_text(entry['topology'])}; реплика "
+                     "встаёт и перезапускается целиком, вызовы принимает ранг 0")
     newer = (entry.get("engine_update") or {}).get("version")
     if newer:
         lines.append(f"  вышла версия {newer} движка: `looma model set {row['name']} "
@@ -768,6 +772,9 @@ def cmd_engine(args) -> None:
         print(args.usage(), end="")
         say("свои движки и расширения с ревью и ходом сборки образа: `looma build list`")
         return
+    if action == "run":
+        _engine_run(args)
+        return
     looma = _looma(args)
     try:
         if action == "try":
@@ -784,6 +791,18 @@ def cmd_engine(args) -> None:
             for line in ops.layer_lines(made):
                 say(line)
             version = made.get("submitted")
+            shape = next((v.get("topology") for v in made.get("versions") or []
+                          if v.get("number") == version), None)
+            if kind == "engine" and ops.topology_text(shape):
+                # Реплика из нескольких рангов: на свои узлы она встаёт с --own,
+                # ранги раскладываются по всем своим узлам сразу.
+                say(f"версия {version} без ревью: работает только на ваших узлах. Ранги "
+                    "встанут на ваши узлы: на один, если хватает карт, или на несколько. "
+                    f"Проверить без запуска: `looma model check --engine {made['ref']} --own`; "
+                    f"модель на ней: `looma model add <имя> --engine {made['ref']} --own`. "
+                    "Уже есть модель: `looma model set <имя> --engine-version "
+                    f"{version}`. У себя без узлов: `looma engine run {root}`")
+                return
             say(f"версия {version} без ревью: работает только на ваших узлах. "
                 + ("Модель на ней: `looma model add <имя> --engine "
                    f"{made['ref']}` (встанет на свой узел; узлы: `looma node list`). "
@@ -856,6 +875,30 @@ def cmd_engine(args) -> None:
         raise Stop(str(exc)) from None
     except LoomaError as exc:
         raise Stop(str(exc)) from None
+
+
+def _engine_run(args) -> None:
+    """Ранги движка у себя: процессы по договору и канал между ними вместо
+    агента (`loomafloat/ranks.py`). Без площадки и входа."""
+    from loomafloat import ranks
+
+    options = {}
+    for pair in args.option or []:
+        key, sep, value = pair.partition("=")
+        if not sep or not key:
+            raise Stop(f"--option {pair}: нужно поле=значение")
+        try:
+            options[key] = json.loads(value)
+        except ValueError:
+            options[key] = value
+    try:
+        code = ranks.run(Path(args.name or "."), ranks=args.ranks, port=args.port,
+                         python=args.python, model=args.weights or "", options=options,
+                         say=say)
+    except ranks.RanksError as exc:
+        raise Stop(str(exc)) from None
+    if code:
+        sys.exit(code)
 
 
 def cmd_hf(args) -> None:
@@ -1073,15 +1116,28 @@ def cmd_model(args) -> None:
                                          **({"weights": ops.weight_ref(looma, args.weights)}
                                             if args.weights else {}),
                                          **({"engine": args.engine} if args.engine else {}),
+                                         **({"contours": ["own"]} if args.own else {}),
+                                         **({"own_node": args.node} if args.node else {}),
                                          **ops.recipe_of(args.set)})
             weights = found.get("weights")
             if weights:
                 say(f"веса проходят: safetensors, "
                     f"{weights.get('weights_bytes', 0) / 2**30:.1f} ГиБ, своего кода модели нет")
-            if found.get("fits"):
+            where = ("на вашем узле " + args.node if args.node else
+                     "на ваших узлах" if args.own else "в сети")
+            if found.get("topology") and ops.topology_text(found["topology"]):
+                say(f"движок {found.get('engine')}: {ops.topology_text(found['topology'])}; "
+                    "вызовы принимает ранг 0")
+                if found.get("fits"):
+                    say(f"модель встанет {where}: реплика из рангов ({found.get('stages')})")
+                else:
+                    say(f"сейчас ранги {where} не встают")
+                for line in ops.ranks_lines(found.get("ranks")):
+                    say(line)
+            elif found.get("fits"):
                 stages = found.get("stages") or 1
-                say("модель встанет в сети: " + (f"по частям на {stages} узлах" if stages > 1
-                                                 else "целиком на одном узле"))
+                say(f"модель встанет {where}: " + (f"по частям на {stages} узлах" if stages > 1
+                                                   else "целиком на одном узле"))
             else:
                 say(f"сейчас модель поставить некуда: {found.get('error')}")
         elif action == "add":
@@ -1898,10 +1954,13 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--sleep", action="store_true",
                    help="set: разрешить модели засыпать без запросов")
     p.add_argument("--own", action="store_true",
-                   help="add, set: держать модель только на своих узлах (раздел «Узлы»)")
+                   help="add, set: держать модель только на своих узлах (раздел «Узлы»); "
+                        "check: проверить, встанет ли она на своих. Ранги движка с "
+                        "топологией раскладываются по всем своим узлам")
     p.add_argument("--node", metavar="узел",
-                   help="add, set: держать модель на движке автора на этом своём узле "
-                        "(`looma node list`); у set пустое значение убирает выбор")
+                   help="add, set, check: держать модель на движке автора на этом своём узле "
+                        "(`looma node list`), все ранги на нём; у set пустое значение "
+                        "убирает выбор")
     p.add_argument("--network", action="store_true",
                    help="set: разрешить модели вставать и на узлы сети")
     p.add_argument("--yes", action="store_true", help="delete: подтвердить удаление")
@@ -2013,14 +2072,26 @@ def parser() -> argparse.ArgumentParser:
                                       "ревью для сети, открыть авторам")
     p.set_defaults(usage=p.format_help)
     p.add_argument("action", nargs="?",
-                   choices=("try", "submit", "show", "open", "close", "code"),
-                   help="try: версия из папки на свои узлы, без ревью; submit: подать версию "
-                        "из папки на ревью; show: подробно; open: открыть другим авторам; "
-                        "close: закрыть; code: код одобренной версии любого движка "
+                   choices=("run", "try", "submit", "show", "open", "close", "code"),
+                   help="run: запустить ранги движка у себя, с каналом между ними вместо "
+                        "агента; try: версия из папки на свои узлы, без ревью; submit: подать "
+                        "версию из папки на ревью; show: подробно; open: открыть другим "
+                        "авторам; close: закрыть; code: код одобренной версии любого движка "
                         "(автор/движок). Свои движки списком: looma build list")
     p.add_argument("name", nargs="?",
-                   help="имя движка или расширения; у try и submit это папка с "
+                   help="имя движка или расширения; у run, try и submit это папка с "
                         "looma-engine.yaml (по умолчанию текущая); у code это автор/движок")
+    p.add_argument("--ranks", type=int,
+                   help="run: сколько рангов запустить в пределах topology.ranks (по "
+                        "умолчанию наименьшее объявленное)")
+    p.add_argument("--port", type=int, default=8000,
+                   help="run: порт ранга 0, к нему идут вызовы и /health (по умолчанию 8000)")
+    p.add_argument("--python", help="run: Python с пакетами движка для команды `python …` "
+                                    "(по умолчанию python3 или python из PATH)")
+    p.add_argument("--weights", metavar="владелец/репозиторий",
+                   help="run: репозиторий весов HuggingFace в LOOMA_MODEL, как у модели")
+    p.add_argument("--option", action="append", metavar="поле=значение",
+                   help="run: поле рецепта в LOOMA_ENGINE_OPTIONS; можно несколько раз")
     p.add_argument("--own", action="store_true",
                    help="submit: версия без ревью, только на свои узлы (как try)")
     p.add_argument("--origin", help="submit из папки: ссылка на код, если он где-то "
