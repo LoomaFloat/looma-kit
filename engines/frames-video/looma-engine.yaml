@@ -1,0 +1,22 @@
+# Движок на языке видео: модели на нём отвечают на задания /v1/videos площадки
+# вместе с моделями видео сети. Весов нет: ролик собирается из кадров, которые
+# движок рисует сам, а кодирует ffmpeg из пакета imageio-ffmpeg.
+name: frames-video
+title: Ролик из кадров
+text: Собирает короткий ролик по промпту из нарисованных кадров. Образец движка на языке видео, без весов.
+kinds: [video]
+environment:
+  python:
+    requirements: requirements.txt
+command: [python, -m, frames_video.server]
+weights: none
+requires:
+  device: [cpu, cuda, mps]
+  ram_gib: 1
+fields:
+  - key: fps
+    label: Кадров в секунду
+    type: int
+    min: 6
+    max: 30
+    default: 24

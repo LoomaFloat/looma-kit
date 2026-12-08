@@ -48,8 +48,11 @@ def reader(request, monkeypatch):
 
 def test_манифесты_образцов_читаются_с_топологией(reader):
     ring = reader(ENGINES / "ring")
-    assert ring == {"command": ["python", "-m", "ring_engine.server"], "ranks": (2, 2),
-                    "cards": 1, "boxed": False}
+    assert ring == {"name": "ring", "kinds": ["text"],
+                    "command": ["python", "-m", "ring_engine.server"],
+                    "ranks": (2, 2), "cards": 1, "boxed": False,
+                    "environment": {"kind": "python", "declared": False},
+                    "device": ["cuda", "mps", "cpu"]}
     layers = reader(ENGINES / "layers")
     assert layers["ranks"] == (2, 4) and layers["command"][-1] == "layers_engine.server"
     assert reader(ENGINES / "echo")["ranks"] == (1, 1)
@@ -60,8 +63,11 @@ def test_команда_списком_строк_без_yaml(tmp_path, reader):
     (tmp_path / "looma-engine.yaml").write_text(
         "name: x\ncommand:\n  - python\n  - -m\n  - x.server   # вход\n"
         "topology:\n  cards: 1\n  ranks: 3\n")
-    assert reader(tmp_path) == {"command": ["python", "-m", "x.server"], "ranks": (3, 3),
-                                "cards": 1, "boxed": False}
+    assert reader(tmp_path) == {"name": "x", "kinds": [],
+                                "command": ["python", "-m", "x.server"],
+                                "ranks": (3, 3), "cards": 1, "boxed": False,
+                                "environment": {"kind": "python", "declared": False},
+                                "device": ["cuda"]}
 
 
 @pytest.mark.parametrize("block, expected", [
@@ -543,3 +549,14 @@ def test_mcp_ведёт_движок_с_топологией(tmp_path):
     finally:
         s.close()
         server.shutdown()
+
+
+def test_версия_движка_без_памяти_машины_показывает_подсказку():
+    note = ("Объявите requires.ram_gib в looma-engine.yaml, иначе движок держит долю памяти "
+            "машины по своим картам, а на машине с одной картой всю")
+    lines = ops.layer_lines({"ref": "anna/llm", "kind": "engine", "versions": [
+        {"number": 1, "status": "approved", "source": {"upload": "x"}, "memory_note": note}]})
+    assert f"    память машины: {note}" in lines
+    assert not any("память машины" in line for line in ops.layer_lines(
+        {"ref": "anna/llm", "kind": "engine", "versions": [
+            {"number": 1, "status": "approved", "source": {"upload": "x"}}]}))

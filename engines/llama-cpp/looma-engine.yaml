@@ -1,0 +1,40 @@
+# Чат на сервере llama.cpp: движок не на Python, в готовом образе с CUDA.
+# Образ взят по отпечатку из открытого реестра; Dockerfile рядом говорит ревью,
+# из чего он собран. Отпечаток называет одну сборку под linux/amd64 из выпуска
+# server-cuda-b13043, а не весь выпуск с arm64: ревью читает каждую сборку, и
+# лишняя ему ни к чему. Веса GGUF сервер скачивает сам с HuggingFace в
+# постоянный каталог /cache (узел задаёт HF_HUB_CACHE), и следующий запуск
+# берёт их оттуда.
+# Счёт токенов: llama-server отдаёт usage в потоке по
+# stream_options.include_usage, и площадка просит его сама у любого движка.
+name: llama-cpp
+title: Чат на llama.cpp
+text: Чат на весах GGUF с HuggingFace. Сервер llama.cpp на видеокарте, ответ целиком и потоком.
+kinds: [text]
+environment:
+  image:
+    ref: "ghcr.io/ggml-org/llama.cpp:server-cuda-b13043@sha256:6d969c4b6f418743c7bc90f32e9526bc2a7bbf76c8cc68490b9a18d43a14b9e9"
+    dockerfile: Dockerfile
+# Порт, репозиторий весов и имя модели узел подставляет из переменных задачи.
+# Служба слушает 127.0.0.1: вне песочницы сеть у неё общая с узлом.
+command:
+  - /app/llama-server
+  - --host
+  - 127.0.0.1
+  - --port
+  - "${LOOMA_SERVE_PORT}"
+  - -hf
+  - "${LOOMA_MODEL}"
+  - --alias
+  - "${LOOMA_MODEL_ID}"
+  - --n-gpu-layers
+  - "999"
+  - --ctx-size
+  - "8192"
+  - --jinja
+weights: hf
+requires:
+  device: [cuda]
+  cuda: "12.8"     # образ собран под CUDA 12.8: драйвер узла не старше
+  vram_gib: 2      # нижняя граница; автор модели называет память под свои веса
+  ram_gib: 4

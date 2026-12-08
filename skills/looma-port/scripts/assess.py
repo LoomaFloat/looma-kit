@@ -381,7 +381,7 @@ RULES: List[Rule] = [
          "затем `looma recipe add имя --from имя.comfy.yaml`. Наборы узлов (custom nodes) "
          "подключаются расширениями движка: одобренные видны в `looma comfy sets`, свой "
          "набор подают на ревью; если набор ревью не пройдёт: модель каталога, свои веса на "
-         "`diffusion`, обёртка на своём узле или движок-образ. Граф в формате редактора не "
+         "`diffusion` или свой движок с ComfyUI внутри. Граф в формате редактора не "
          "исполняется, нужен API-формат. Разбор: skill `looma`, «Граф ComfyUI».",
          "references/models.md",
          py=("comfy-cli", "comfyui-frontend-package", "comfyui_frontend_package",

@@ -1,0 +1,21 @@
+# Эхо по кругу в образе: реплика из двух рангов, как ring, но служба едет
+# своим образом. Образ вне песочницы работает на узле обычным процессом, и
+# ранги говорят друг с другом через канал программы узла.
+#
+# На узлах образ работает по отпечатку, а собрать его по Dockerfile узел не
+# может: `looma engine try` собирает его на вашей машине (docker buildx) и
+# отправляет в ваш реестр, --image-repo ghcr.io/<вы>/ring-image.
+name: ring-image
+title: Эхо по кругу в образе
+text: Реплика из двух рангов в своём образе. Текст проходит через каждый ранг по каналу агента и возвращается к рангу 0.
+kinds: [text]
+environment:
+  image:
+    dockerfile: Dockerfile
+command: [python, -m, ring_engine.server]
+weights: none
+requires:
+  device: [cuda, cpu]
+  ram_gib: 1
+topology:
+  ranks: 2

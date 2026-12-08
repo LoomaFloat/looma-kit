@@ -1,0 +1,15 @@
+# Движок без окружения: служба на Perl, без Python и без пакетов. На узел едет
+# папка движка, а команда запускается в ней тем perl, который уже есть на
+# машине: он есть в программе узла на Linux и в macOS.
+name: perl-api
+title: Счёт слов на Perl
+text: Образец движка без окружения. Служба на Perl считает строки, слова и знаки присланного текста.
+kinds: [api]
+environment:
+  none: {}
+# ${LOOMA_SERVE_PORT} узел заменяет портом службы до запуска команды.
+command: [perl, server.pl, "${LOOMA_SERVE_PORT}"]
+weights: none
+requires:
+  device: [cuda, mps, cpu]
+  ram_gib: 1

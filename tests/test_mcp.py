@@ -290,6 +290,13 @@ def test_own_engine_tools(session):
     # Модель на своём движке: весов у неё может не быть.
     error, checked = s.tool("looma_model_check", engine="anna/echo")
     assert not error and checked["fits"] and checked["weights"] is None
+    assert "notes" not in checked
+    # Подсказка площадки (движок без requires.ram_gib) доходит до агента.
+    state.check_notes = ["Объявите requires.ram_gib в looma-engine.yaml, иначе движок держит "
+                         "долю памяти машины по своим картам, а на машине с одной картой всю"]
+    error, checked = s.tool("looma_model_check", engine="anna/echo")
+    assert not error and checked["notes"] == state.check_notes
+    state.check_notes = None
     error, text = s.tool("looma_model_check")
     assert error and "repo" in text
     error, model = s.tool("looma_model_add", name="parrot", engine="anna/echo",

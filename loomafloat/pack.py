@@ -131,28 +131,46 @@ def engine_kind(root: Path) -> str:
                     "engines/echo в репозитории looma-kit")
 
 
-def pack_engine(root: Path) -> Tuple[bytes, str, List[str]]:
+def engine_files(root: Path) -> List[str]:
+    """Файлы папки движка, которые уходят в подачу: без `.git`, `.env`,
+    окружений, кэшей и того, что названо в `.loomaignore`. Ссылки не берутся.
+    Тот же отбор идёт в контекст сборки образа."""
+    root = root.resolve()
+    rules = patterns(root)
+    found = []
+    for path in sorted(root.rglob("*")):
+        relative = PurePosixPath(path.relative_to(root).as_posix())
+        if ignored(relative, rules) or path.is_symlink() or not path.is_file():
+            continue
+        found.append(relative.as_posix())
+    return found
+
+
+def pack_engine(root: Path, manifest: Optional[str] = None) -> Tuple[bytes, str, List[str]]:
     """Папка движка → (архив .tar.gz, engine или extension, что вошло).
 
     Всё лежит в одной верхней папке, как в архиве коммита GitHub: площадка
     разбирает оба одинаково. Исключения те же, что у сервиса, и `.loomaignore`
-    папки движка."""
+    папки движка. `manifest`: текст `looma-engine.yaml` для архива вместо
+    файла папки (отпечаток собранного образа); папка не меняется."""
     root = root.resolve()
     kind = engine_kind(root)
-    rules = patterns(root)
     limit = COMFY_MAX_BYTES if kind == "extension" and comfy_set(root) else ENGINE_MAX_BYTES
     included = []
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-        for path in sorted(root.rglob("*")):
-            relative = PurePosixPath(path.relative_to(root).as_posix())
-            if ignored(relative, rules) or path.is_symlink() or not path.is_file():
-                continue
+        for name in engine_files(root):
+            path, relative = root / name, PurePosixPath(name)
             info = archive.gettarinfo(str(path), arcname=f"engine/{relative.as_posix()}")
             info.uid = info.gid = 0
             info.uname = info.gname = ""
-            with path.open("rb") as handle:
-                archive.addfile(info, handle)
+            if manifest is not None and relative.as_posix() == ENGINE_MANIFEST:
+                body = manifest.encode("utf-8")
+                info.size = len(body)
+                archive.addfile(info, io.BytesIO(body))
+            else:
+                with path.open("rb") as handle:
+                    archive.addfile(info, handle)
             included.append(relative.as_posix())
             if buffer.tell() > limit:
                 raise PackError(f"папка движка больше {limit // 2**20} МБ в архиве: "
@@ -164,6 +182,6 @@ def pack_engine(root: Path) -> Tuple[bytes, str, List[str]]:
     return data, kind, included
 
 
-__all__ = ["COMFY_MAX_BYTES", "DEFAULT_IGNORE", "ENGINE_MANIFEST", "EXTENSION_MANIFEST", "MANIFEST", "MAX_BYTES",
-           "PackError", "comfy_set", "engine_kind", "ignored", "manifest_name", "pack", "pack_engine",
-           "patterns"]
+__all__ = ["COMFY_MAX_BYTES", "DEFAULT_IGNORE", "ENGINE_MANIFEST", "EXTENSION_MANIFEST",
+           "MANIFEST", "MAX_BYTES", "PackError", "comfy_set", "engine_files", "engine_kind",
+           "ignored", "manifest_name", "pack", "pack_engine", "patterns"]

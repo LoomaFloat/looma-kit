@@ -1,0 +1,34 @@
+# Движок эмбеддингов и rerank: модели на нём отвечают на /v1/embeddings и
+# /v1/rerank площадки вместе с моделями сети. Подойдёт небольшая модель
+# с HuggingFace, например intfloat/multilingual-e5-small (около 0,5 ГБ):
+# работает и на процессоре.
+name: mini-embed
+title: Эмбеддинги небольшой моделью
+text: Векторы текстов и rerank по близости векторов. Модель кодировщика с HuggingFace, средним по токенам.
+kinds: [embedding, rerank]
+environment:
+  python:
+    requirements: requirements.txt
+command: [python, -m, mini_embed.server]
+weights: hf
+requires:
+  device: [cuda, mps, cpu]
+  vram_gib: 1
+  ram_gib: 2
+fields:
+  - key: query_prefix
+    label: Приставка запроса
+    type: text
+    default: "query: "
+    hint: Так модели e5 отличают запрос от документа. Для других моделей оставьте пустой.
+  - key: document_prefix
+    label: Приставка документа
+    type: text
+    default: "passage: "
+  - key: max_length
+    label: Предел длины текста, токенов
+    type: int
+    min: 16
+    max: 8192
+    default: 512
+    level: advanced

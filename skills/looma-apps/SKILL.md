@@ -4,7 +4,7 @@ description: Сервисы на площадке Looma Float. Деплой, sta
 license: MIT
 compatibility: Нужны CLI looma (github.com/LoomaFloat/looma-kit) и вход `looma login`; MCP-сервер `looma mcp` по желанию.
 metadata:
-  version: "0.11.0"
+  version: "0.12.0"
   homepage: "https://github.com/LoomaFloat/looma-kit"
 ---
 
@@ -96,7 +96,11 @@ listing:                               # страница сервиса на в
   `gpu:` по имени `автор/рецепт`, как модель; дальше адаптер, свои веса, модель на своём
   движке. Свои реплики стоят автору времени карт (на своих узлах нет). Что выбрать,
   решает skill `looma`, свой движок ведёт skill `looma-engine`.
-- Модель со своим API (движок автора) сервис зовёт так же, из `gpu:`:
+- Модель на движке автора с языком площадки (чат, изображения, видео, эмбеддинги,
+  rerank) сервис зовёт теми же методами, что модели сети: `looma.image(…)`,
+  `looma.embed(…)` и другие; какие языки у модели, пишет `kinds` в `looma models`.
+  Рецепт-документ на ней зовут по имени рецепта так же.
+- Свой API модели на движке автора сервис зовёт так же, из `gpu:`:
   `looma.run("автор/модель", "/путь", body=…)`; долгое вычисление
   `looma.run(…, wait=False)` возвращает задание (`job.id` хранить в базе, результат
   `looma.job(id).content()`).
@@ -177,8 +181,8 @@ listing:                               # страница сервиса на в
 
 ## Проверить модель вызовом
 
-`looma call <модель> "текст"` (чат), `--image "описание"`, `--path /путь --data '{…}'`
-(свой API), `--async` (задание; дальше `looma job <номер> --wait --out файл`). MCP:
+`looma call <модель> "текст"` (чат), `--image "описание"`, `--video "описание"`,
+`--embed "текст"`, `--rerank "запрос" --doc …`, `--path /путь --data '{…}'` (свой API), `--async` (задание; дальше `looma job <номер> --wait --out файл`). MCP:
 `looma_call`, `looma_job`. Модель не отвечает: `looma model logs <модель>`
 (`looma_model_logs`).
 

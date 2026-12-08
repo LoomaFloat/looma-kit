@@ -1,0 +1,23 @@
+# Движок на языке изображений: модели на нём отвечают на /v1/images/generations
+# площадки вместе с моделями изображений сети. Весов и видеокарты не нужно:
+# пейзаж рисуется по промпту на процессоре, стандартной библиотекой Python.
+name: cpu-image
+title: Изображения на процессоре
+text: Рисует пейзаж по промпту без весов и без видеокарты. Образец движка на языке изображений.
+# Свой API (api) есть у любого движка, его называть не нужно.
+kinds: [image]
+environment:
+  python: {}
+command: [python, -m, cpu_image.server]
+weights: none
+requires:
+  device: [cpu, cuda, mps]
+  ram_gib: 1
+fields:
+  - key: time
+    label: Время суток
+    type: select
+    default: day
+    options:
+      - {value: day, label: день}
+      - {value: night, label: ночь}

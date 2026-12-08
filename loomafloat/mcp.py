@@ -14,8 +14,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import re
 import sys
 import traceback
 from pathlib import Path
@@ -65,6 +67,18 @@ INSTRUCTIONS = """Looma Float размещает сервисы, рецепты 
    Движок с блоком topology (реплика из нескольких рангов): у себя без узлов
    его запускает `looma engine run <папка>` в терминале; на свои узлы
    looma_model_check и looma_model_add с own_nodes, ранги разложатся по ним.
+   Окружение движка (environment в looma-engine.yaml): python, none или
+   image. Образ по Dockerfile на свои узлы собирает kit на машине автора:
+   looma_engine_try с image_repo (реестр автора), нужен docker. После правок
+   папки снова с image_repo: иначе уйдёт прежний образ из ref (warnings в
+   ответе). warnings пересказывай автору: там закрытый пакет в реестре и
+   образ не из нынешней папки.
+   Языки движка (kinds: text, image, video, embedding, rerank): модель на нём
+   отвечает по общим адресам площадки, свой API (path) есть всегда; языки
+   модели видны в looma_models (kinds). Движок с блоком recipes принимает
+   рецепт-документ (looma_recipe add с document): JSON и файлы, которые
+   движок читает при каждом вызове. Вариант поведения модели (стиль, палитра,
+   словарь) предлагай документом, а не новой моделью.
 10. Узлы: looma_node_connect даёт команду с ключом. Ключ не пересказывай; команду
    запускает пользователь на машине с видеокартой (или ты, если он попросил и
    это его машина). Делиться узлом с сетью и выбирать принимаемый код может
@@ -77,6 +91,8 @@ def _app_prop():
 
 
 ENV = {"type": "string", "enum": ["prod", "staging"], "description": "окружение"}
+#: Строка docker buildx о начале шага сборки: она идёт уведомлением о ходе.
+STEP = re.compile(r"^#\d+ \[")
 
 TOOLS = [
     {"name": "looma_whoami", "description": "Кто я: учётная запись, проект, права ключа.",
@@ -196,7 +212,9 @@ TOOLS = [
                     "весами: тогда проверяется, есть ли узлы, на которых движок встанет. У "
                     "движка с топологией (topology в ответе) ranks говорит, сколько рангов "
                     "выбрано и почему, что встало на каждый ранг и сколько памяти нужно карте "
-                    "ранга; stages тогда число рангов. own_nodes и node проверяют свои узлы.",
+                    "ранга; stages тогда число рангов. own_nodes и node проверяют свои узлы. "
+                    "environment: окружение движка автора (python, none, image); не встаёт: "
+                    "node_needs говорит, какой узел нужен окружению.",
      "inputSchema": {"type": "object", "properties": {
          "repo": {"type": "string", "description": "репозиторий: владелец/модель"},
          "weights": {"type": "string", "description": "запись весов вместо repo: автор/веса, "
@@ -251,8 +269,12 @@ TOOLS = [
     {"name": "looma_engine_submit",
      "description": "Подать версию своего движка или расширения на ревью площадки. Основной "
                     "путь, как у сервиса: папка движка из рабочей среды (directory) с "
-                    "looma-engine.yaml (или looma-extension.yaml) и пакетом на Python "
-                    "упаковывается и уходит на ревью. По желанию вместо папки можно дать открытый "
+                    "looma-engine.yaml (или looma-extension.yaml) упаковывается и уходит на "
+                    "ревью; окружение любое (environment: python, none, image). Образ на ревью "
+                    "идёт по отпечатку вместе с Dockerfile: image_repo собирает его здесь "
+                    "(docker buildx) и отправляет в реестр автора. Один Dockerfile без "
+                    "image_repo: образ соберёт площадка и запустит в песочнице на своих "
+                    "машинах, одним рангом. По желанию вместо папки можно дать открытый "
                     "репозиторий на GitHub и коммит (repo, commit, path). Версия ждёт "
                     "проверки; новая версия проходит ревью заново. Только по прямой просьбе "
                     "пользователя.",
@@ -272,10 +294,20 @@ TOOLS = [
                                                   "своим API, {price_in, price_out} за 1M "
                                                   "токенов у модели чата"},
          "own": {"type": "boolean", "description": "версия без ревью, только на свои узлы "
-                                                   "(как looma_engine_try)"}}}},
+                                                   "(как looma_engine_try)"},
+         "image_repo": {"type": "string", "description": "environment.image с Dockerfile: "
+                                                         "репозиторий автора для образа "
+                                                         "(ghcr.io/автор/движок); kit соберёт "
+                                                         "образ docker buildx, отправит туда и "
+                                                         "подаст по отпечатку; нужен вход в "
+                                                         "реестр (docker login)"},
+         "arch": {"type": "array", "items": {"type": "string"},
+                  "description": "с image_repo: архитектуры образа, amd64 и arm64 (по "
+                                 "умолчанию amd64)"}}}},
     {"name": "looma_engine_code",
-     "description": "Код одобренной версии любого движка автора: откуда собран, команда "
-                    "запуска, зависимости, файлы; с file: один файл текстом. Его видит любой, "
+     "description": "Код одобренной версии любого движка автора: откуда собран, окружение "
+                    "(environment), команда запуска, зависимости, файлы; с file: один файл "
+                    "текстом. Его видит любой, "
                     "кто вошёл. Нужен, например, владельцу узла, который решает, какие движки "
                     "авторов принимать, или автору, который строит модель на чужом движке.",
      "inputSchema": {"type": "object", "properties": {
@@ -293,9 +325,24 @@ TOOLS = [
                     "engine_version), затем looma_call. Для сети и других авторов нужен "
                     "looma_engine_submit. У движка с топологией (topology у версии) реплика "
                     "из нескольких рангов: модель на свои узлы ставится с own_nodes, ранги "
-                    "раскладываются по ним; до этого looma_model_check с own_nodes.",
+                    "раскладываются по ним; до этого looma_model_check с own_nodes. "
+                    "Окружение любое: python, none или image. Образ на своих узлах работает "
+                    "по отпечатку (environment.image.ref); есть только Dockerfile: нужен "
+                    "image_repo (или LOOMA_IMAGE_REPO), kit соберёт образ здесь и отправит в "
+                    "реестр автора, папка не меняется. Сборка идёт минуты, ход в уведомлениях; "
+                    "в ответе warnings (закрытый пакет в реестре, образ из ref не из нынешней "
+                    "папки) и notes.",
      "inputSchema": {"type": "object", "properties": {
-         "directory": {"type": "string", "description": "папка движка"}},
+         "directory": {"type": "string", "description": "папка движка"},
+         "image_repo": {"type": "string", "description": "environment.image с Dockerfile: "
+                                                         "репозиторий автора для образа "
+                                                         "(ghcr.io/автор/движок); kit соберёт "
+                                                         "образ docker buildx, отправит туда и "
+                                                         "подаст по отпечатку; нужен вход в "
+                                                         "реестр (docker login)"},
+         "arch": {"type": "array", "items": {"type": "string"},
+                  "description": "с image_repo: архитектуры образа, amd64 и arm64 (по "
+                                 "умолчанию amd64)"}},
          "required": ["directory"]}},
     {"name": "looma_node_list",
      "description": "Свои узлы автора: на связи ли, видеокарта и свободная память, версия "
@@ -323,7 +370,10 @@ TOOLS = [
     {"name": "looma_call",
      "description": "Пробный вызов модели или рецепта ключом автора: проверить свою модель, "
                     "рецепт или движок. Чат: text. Изображение: image_prompt (файл пишется в "
-                    "out). Рецепт со своим входом: input (поля по именам). Черновик рецепта "
+                    "out). Видео: video_prompt. Эмбеддинги: embed (текст). Rerank: rerank "
+                    "(запрос) и documents. Модель на движке автора отвечает на всех языках "
+                    "движка (kinds в looma_models) и своим API. Рецепт со своим входом: input "
+                    "(поля по именам). Черновик рецепта "
                     "`автор/рецепт@N` (или @черновик, это свежая версия) зовёт только автор: "
                     "настройка отвечает как модель, черновик полей движка или графа ComfyUI "
                     "считается заданием (input: входы, files: имя → путь к файлу, out: "
@@ -337,6 +387,12 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "model": {"type": "string"}, "text": {"type": "string"},
          "image_prompt": {"type": "string"},
+         "video_prompt": {"type": "string", "description": "видео по описанию: ждёт готовности, "
+                                                          "файл в out"},
+         "embed": {"type": "string", "description": "эмбеддинги: текст, ответ вектором"},
+         "rerank": {"type": "string", "description": "rerank: запрос; документы в documents"},
+         "documents": {"type": "array", "items": {"type": "string"},
+                       "description": "с rerank: документы"},
          "input": {"type": "object", "description": "поля входа рецепта или входы черновика "
                                                     "полей движка"},
          "files": {"type": "object", "description": "черновик полей или графа: имя файла для "
@@ -489,7 +545,16 @@ TOOLS = [
                     "looma/comfyui), на своих узлах ставят own с build (без наборов build "
                     "looma/comfyui). Вид fields: поля движка автора "
                     "(engine и fields), его публикуют моделью из рецепта (looma_model_add с "
-                    "from_recipe). Каждая правка даёт версию; "
+                    "from_recipe). Вид document: документ для движка автора, который объявил "
+                    "блок recipes в looma-engine.yaml (document: путь к JSON или сам объект; "
+                    "цель base: модель на таком движке, или engine: движок без весов, тогда "
+                    "считают его общие реплики; files: имя → путь, до 16 файлов по 8 МБ; "
+                    "weights: веса каталога автор/веса@N). Площадка документ не разбирает: движок "
+                    "получает его ссылкой в заголовках каждого вызова и проверяет при "
+                    "сохранении (отказ движка: версия не сохранена, его слова в ошибке; "
+                    "недоступен: версия сохранена непроверенной, check повторяет). Документ "
+                    "зовут по имени на любом языке движка (looma_call). Модели площадки "
+                    "документ не принимают, для них preset. Каждая правка даёт версию; "
                     "каждую версию автор зовёт черновиком `автор/рецепт@N` (свежую: "
                     "@черновик): так рецепт пробуют до публикации. "
                     "list: "
@@ -506,13 +571,14 @@ TOOLS = [
                     "remove: убрать (по имени он больше не отвечает). publish и open только по "
                     "слову автора. Чужой рецепт копируют, чтобы править.",
      "inputSchema": {"type": "object", "properties": {
-         "action": {"type": "string", "enum": ["list", "show", "add", "try", "set", "copy",
-                                               "publish", "unpublish", "open", "close",
+         "action": {"type": "string", "enum": ["list", "show", "add", "try", "check", "set",
+                                               "copy", "publish", "unpublish", "open", "close",
                                                "remove"],
                     "description": "list (по умолчанию), show, add (сохранить: по имени "
                                    "отвечает последняя сохранённая версия), try (проба: версия "
                                    "и сразу вызов черновика, ответ по имени не меняет; без base, "
-                                   "engine, graph зовёт свежую версию ref), set, copy, "
+                                   "engine, graph зовёт свежую версию ref), check (документ "
+                                   "движком ещё раз; ref с @N или свежая), set, copy, "
                                    "publish, unpublish, open, close, remove"},
          "ref": {"type": "string", "description": "автор/рецепт или имя своего рецепта"},
          "name": {"type": "string", "description": "add: имя рецепта; copy: имя копии"},
@@ -526,12 +592,17 @@ TOOLS = [
          "preset": {"type": "object", "description": "add: настройка"},
          "engine": {"type": "string", "description": "add: движок автора, автор/движок"},
          "fields": {"type": "object", "description": "add: поля движка"},
+         "document": {"description": "add, try вида document: путь к JSON документа или сам "
+                                     "документ (объект)"},
+         "weights": {"type": "array", "items": {"type": "string"},
+                     "description": "add документа: веса каталога автор/веса@N"},
          "summary": {"type": "string", "description": "add, set: одна строка"},
          "text": {"type": "string", "description": "try у настройки: сообщение или промпт"},
          "input": {"type": "object", "description": "try: поля входа настройки или входы "
                                                     "движка"},
-         "files": {"type": "object", "description": "try у полей движка или графа: имя файла "
-                                                    "→ путь"},
+         "files": {"type": "object", "description": "add документа: имя → путь (или "
+                                                    "{sha256} файла прежней версии); try у "
+                                                    "полей движка или графа: имя файла → путь"},
          "out": {"type": "string", "description": "try: файл или папка для ответа"},
          "force": {"type": "boolean", "description": "remove: убрать и опубликованный рецепт "
                                                      "(его зовут клиенты); только по слову "
@@ -773,9 +844,10 @@ class Server:
         return ops.validate(looma if looma.key else None, Path(directory))
 
     def looma_models(self, query: str = ""):
-        keep = ("id", "kind", "status", "context", "dimensions", "owned_by", "price_in",
+        # `kinds`: все языки модели на движке автора, по ним looma_call выбирает вызов.
+        keep = ("id", "kind", "kinds", "status", "context", "dimensions", "owned_by", "price_in",
                 "price_out", "price_image", "price_second", "price_call", "aliases", "weights",
-                "builds")
+                "builds", "form", "base")
         rows = [{k: m.get(k) for k in keep if m.get(k) is not None}
                 for m in self.looma.models(query)]
         if query and not rows:
@@ -873,9 +945,19 @@ class Server:
                                           **({"own_node": node} if node else {})})
         out = {k: found.get(k) for k in ("engine", "model", "weights", "fits", "stages",
                                          "nodes_fit", "error")}
+        environment = ops.engine_environment(self.looma, found.get("engine") or engine)
+        if environment:
+            out.update(environment=environment,
+                       environment_text=ops.environment_text(environment))
+            needs = ops.NODE_NEEDS.get(environment.get("kind") or "")
+            if not found.get("fits") and needs:
+                out["node_needs"] = needs
         if found.get("topology"):
             out.update(topology=found["topology"], ranks=found.get("ranks"),
                        topology_text=ops.topology_text(found["topology"]))
+        if found.get("notes"):
+            # Подсказки площадки автору: например, объявить requires.ram_gib.
+            out["notes"] = list(found["notes"])
         return out
 
     def looma_model_add(self, name: str = "", repo: str = "", engine: str = "",
@@ -889,11 +971,18 @@ class Server:
                                     weights=ops.weight_ref(self.looma, weights) if weights else "",
                                     from_recipe=ops.recipe_ref(self.looma, from_recipe)
                                     if from_recipe else "")
-        return self._model(ops.add_entry(self.looma, payload, handle))
+        row = self._model(ops.add_entry(self.looma, payload, handle))
+        if row.get("engine"):
+            environment = ops.engine_environment(self.looma, row["engine"],
+                                                 row.get("engine_version"))
+            if environment:
+                row["environment_text"] = ops.environment_text(environment)
+        return row
 
     def looma_engine_submit(self, directory: str = "", repo: str = "", commit: str = "",
                             path: str = "", extension: bool = False,
-                            fee: Optional[dict] = None, own: bool = False, origin: str = ""):
+                            fee: Optional[dict] = None, own: bool = False, origin: str = "",
+                            image_repo: str = "", arch: Optional[list] = None):
         self._need_handle()
         if repo or commit:
             if directory:
@@ -901,15 +990,63 @@ class Server:
                                   "вместе не нужно")
             if not repo or not commit:
                 raise ops.OpError("из GitHub нужны оба: repo и commit (40 знаков)")
+            if image_repo:
+                raise ops.OpError("image_repo собирает образ из папки: подай directory; из "
+                                  "GitHub образ берётся по готовому ref")
             return self.looma.engines.submit(repo=repo, commit=commit, path=path,
                                              kind="extension" if extension else "engine",
                                              fee=fee, own=own)
         if not directory:
             raise ops.OpError("какую папку подать? directory: папка с looma-engine.yaml")
-        data, kind, files = ops.pack_engine(Path(directory))
-        made = (self.looma.engines.try_archive(data, kind=kind) if own else
-                self.looma.engines.submit_archive(data, kind=kind, fee=fee, origin=origin))
-        return {**made, "files": len(files)}
+        found = self._engine_archive(directory, own=own, image_repo=image_repo, arch=arch)
+        with self._warned(found):
+            made = (self.looma.engines.try_archive(found["data"], kind=found["kind"]) if own
+                    else self.looma.engines.submit_archive(found["data"], kind=found["kind"],
+                                                           fee=fee, origin=origin))
+        return self._submitted(made, found)
+
+    def _engine_archive(self, directory: str, *, own: bool, image_repo: str = "",
+                        arch: Optional[list] = None) -> dict:
+        """Папка движка архивом; строки сборки образа идут уведомлениями о
+        ходе: шаги сборки и строки kit, без вывода каждой команды."""
+        def say(line: str) -> None:
+            if not line.startswith("#") or STEP.match(line):
+                self._progress(line)
+            else:
+                print(line, file=sys.stderr, flush=True)
+
+        return ops.engine_archive(Path(directory), own=own, image_repo=image_repo,
+                                  arch=arch, say=say, build_tail=True)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _warned(found: dict):
+        """Отказ подачи вместе с тем, что kit сказал до неё (закрытый пакет в
+        реестре, образ не из нынешней папки): уведомления о ходе агент мог не
+        увидеть."""
+        try:
+            yield
+        except LoomaError as exc:
+            if not found.get("warnings"):
+                raise
+            text = getattr(exc, "message", None) or str(exc)
+            raise ops.OpError("\n".join([text, *found["warnings"]])) from None
+
+    @staticmethod
+    def _submitted(made: dict, found: dict) -> dict:
+        """Ответ подачи: версия, сколько файлов, собранный образ и заметки."""
+        out = {**made, "files": len(found["files"])}
+        if found["image"]:
+            out["image"] = found["image"]
+        if found.get("warnings"):
+            out["warnings"] = found["warnings"]
+        if found["notes"]:
+            out["notes"] = found["notes"]
+        version = next((v for v in made.get("versions") or []
+                        if v.get("number") == made.get("submitted")), {})
+        if version.get("environment"):
+            out["environment_text"] = ops.environment_text(version["environment"])
+        return out
 
     def looma_engine_code(self, engine: str, file: str = "", number: Optional[int] = None):
         if file:
@@ -921,14 +1058,18 @@ class Server:
             raise ops.OpError("сначала задайте имя автора: с него начинаются имена движков "
                               "(looma_model_add с handle или `looma model name <имя>`)")
 
-    def looma_engine_try(self, directory: str):
+    def looma_engine_try(self, directory: str, image_repo: str = "",
+                         arch: Optional[list] = None):
         self._need_handle()
-        data, kind, files = ops.pack_engine(Path(directory))
-        made = self.looma.engines.try_archive(data, kind=kind)
+        found = self._engine_archive(directory, own=True, image_repo=image_repo, arch=arch)
+        kind = found["kind"]
+        with self._warned(found):
+            sent = self.looma.engines.try_archive(found["data"], kind=kind)
+        made = self._submitted(sent, found)
         shape = next((v.get("topology") for v in made.get("versions") or []
                       if v.get("number") == made.get("submitted")), None)
         if kind == "engine" and ops.topology_text(shape):
-            return {**made, "files": len(files), "topology": shape,
+            return {**made, "topology": shape,
                     "next": (f"версия {made.get('submitted')} без ревью, только на своих "
                              f"узлах; {ops.topology_text(shape)}. Проверка без запуска: "
                              f"looma_model_check с engine {made['ref']} и own_nodes. Модель: "
@@ -937,10 +1078,34 @@ class Server:
                              f"несколько), затем looma_call. Или looma_model_set с "
                              f"engine_version {made.get('submitted')}. У себя без узлов: "
                              f"`looma engine run {directory}` в терминале пользователя")}
-        return {**made, "files": len(files),
+        return {**made,
                 "next": (f"версия {made.get('submitted')} без ревью, только на своих узлах. "
                          f"Модель: looma_model_add с engine {made['ref']} (или looma_model_set "
-                         f"с engine_version {made.get('submitted')}), затем looma_call")}
+                         f"с engine_version {made.get('submitted')}), затем looma_call"
+                         + (self._language_next(directory) if kind == "engine" else ""))}
+
+    @staticmethod
+    def _language_next(directory: str) -> str:
+        """Как звать модель на движке по его языкам и принимает ли он
+        рецепт-документ: подсказка агенту после looma_engine_try."""
+        from loomafloat import ranks
+
+        root = Path(directory)
+        try:
+            kinds = ranks.read_manifest(root).get("kinds") or []
+            text = (root / ranks.ENGINE_MANIFEST).read_text(encoding="utf-8")
+        except (ranks.RanksError, OSError):
+            return ""
+        how = {"text": "text", "image": "image_prompt", "video": "video_prompt",
+               "embedding": "embed", "rerank": "rerank и documents"}
+        spoken = [how[k] for k in kinds if k in how]
+        out = (f". На языках движка looma_call с {', '.join(spoken)}; свой API есть всегда: "
+               "looma_call с path" if spoken else ". Свой API: looma_call с path")
+        if re.search(r"^recipes\s*:", text, re.M):
+            weightless = re.search(r"^weights\s*:\s*none\b", text, re.M) is not None
+            out += (". Движок принимает рецепт-документ: looma_recipe add с document и base "
+                    "(модель на нём)" + (" или engine (сам движок, без модели)" if weightless else ""))
+        return out
 
     def looma_node_list(self):
         doc = self.looma.nodes.mine()
@@ -976,12 +1141,31 @@ class Server:
     def looma_call(self, model: str, text: str = "", image_prompt: str = "", path: str = "",
                    method: str = "POST", body=None, headers: Optional[dict] = None,
                    out: str = "", images: Optional[list] = None, input: Optional[dict] = None,
-                   files: Optional[dict] = None, build: str = "",
-                   **more):  # noqa: A002
+                   files: Optional[dict] = None, build: str = "", video_prompt: str = "",
+                   embed: Optional[str] = None, rerank: Optional[str] = None,
+                   documents: Optional[list] = None, **more):  # noqa: A002
         wait_not = bool(more.pop("async", False))
         pin = {"build": build} if build else {}
         if more:
             raise TypeError(f"лишние аргументы: {', '.join(sorted(more))}")
+        if embed is not None:
+            vectors = self.looma.embed(model, embed or text, **pin)
+            return {"model": model, "vectors": len(vectors),
+                    "dimensions": len(vectors[0]) if vectors else 0,
+                    "head": vectors[0][:8] if vectors else []}
+        if rerank is not None:
+            if not documents:
+                raise ops.OpError("rerank: нужны documents")
+            return {"model": model, "ranked": self.looma.rerank(model, rerank, documents, **pin)}
+        if video_prompt and not wait_not:
+            job = self.looma.video(model, video_prompt, wait=True, **pin)
+            target = Path(out or "video.mp4")
+            target.write_bytes(job.content())
+            return {"model": model, "video": str(target.resolve()),
+                    "seconds": job.doc.get("seconds")}
+        if video_prompt:
+            job = self.looma.job_create("video", {"model": model, "prompt": video_prompt, **pin})
+            return {"job": job.doc, "next": f"looma_job id={job.id} wait=true out=<файл>"}
         if "@" in model and "/" in model.partition("@")[0]:
             return self._draft(model, text=text, image_prompt=image_prompt, input=input,
                                files=files, out=out, wait=not wait_not)
@@ -1028,14 +1212,49 @@ class Server:
             else:
                 result["body"] = f"{len(answer.content)} байт {kind}: сохраните через out"
             return result
+        # Один текст: модель изображений, видео или эмбеддингов чатом не ответит.
+        # Род из каталога, как у `looma call` без флагов.
+        kind = ops.kind_of(self.looma, model)
+        if kind == "image":
+            return self.looma_call(model, image_prompt=text or "изображение", out=out, build=build)
+        if kind == "video":
+            return self.looma_call(model, video_prompt=text or "видео", out=out, build=build)
+        if kind == "embedding":
+            return self.looma_call(model, embed=text, build=build)
+        if kind == "rerank":
+            raise ops.OpError(f"{model} отвечает rerank: looma_call с rerank (запрос) и "
+                              "documents (список текстов)")
+        if kind == "api":
+            return self.looma_call(model, path="/", body=text or None, out=out, build=build)
         return {"model": model, "answer": self.looma.chat(model, text or "Привет!", **pin),
                 **pin}
 
     def _draft(self, model: str, *, text: str = "", image_prompt: str = "",
                input: Optional[dict] = None, files: Optional[dict] = None, out: str = "",
                wait: bool = True) -> dict:  # noqa: A002
-        """Черновик рецепта: настройка — как модель, поля движка и граф — заданием."""
+        """Черновик рецепта: настройка — как модель, документ — на первом языке
+        движка, поля движка и граф — заданием."""
         doc = self.looma.recipes.get(model.partition("@")[0])
+        if doc.get("kind") == "document":
+            spoken = [k for k in doc.get("kinds") or [] if k != "api"]
+            language = spoken[0] if spoken else "api"
+            if language == "image" or image_prompt:
+                target = Path(out or "image.png")
+                target.write_bytes(self.looma.image(model, image_prompt or text)[0])
+                return {"model": model, "image": str(target.resolve())}
+            if language == "video":
+                target = Path(out or "video.mp4")
+                target.write_bytes(self.looma.video(model, text, wait=True).content())
+                return {"model": model, "video": str(target.resolve())}
+            if language == "embedding":
+                vector = self.looma.embed(model, text or "проверка")[0]
+                return {"model": model, "dimensions": len(vector), "head": vector[:8]}
+            if language == "text":
+                return {"model": model, "answer": self.looma.chat(model, text or "Привет!")}
+            answer = self.looma.run(model, "/", body=input if input is not None else
+                                    (text or None))
+            return {"model": model, "status": answer.status,
+                    "body": answer.text[:20000]}
         if doc.get("kind") == "preset":
             base_kind = doc.get("base_kind") or "text"
             if base_kind == "image" or image_prompt:
@@ -1162,9 +1381,28 @@ class Server:
                      fields: Optional[dict] = None, summary: str = "", graph: str = "",
                      price: Optional[dict] = None, text: str = "",
                      input: Optional[dict] = None, files: Optional[dict] = None,  # noqa: A002
-                     out: str = "", own: bool = False, force: bool = False):
+                     out: str = "", own: bool = False, force: bool = False,
+                     document=None, weights: Optional[list] = None):
         if action in ("", "list"):
             return self.looma.recipes.view()
+        if action in ("add", "try") and document is not None:
+            if not (name or ref):
+                raise ops.OpError(f"{action}: нужен name")
+            if bool(base) == bool(engine):
+                raise ops.OpError("цель документа: base (модель на движке автора) или engine "
+                                  "(движок без весов), что-то одно")
+            found = ops.read_document(document) if isinstance(document, str) else document
+            made = self.looma.recipes.add(name or ref, base=base, engine=engine, document=found,
+                                          files=files, weights=weights, summary=summary,
+                                          price=price, trial=action == "try")
+            if action == "try":
+                draft = f"{made['ref']}@{made['version']}"
+                return {"recipe": made["ref"], "version": made["version"], "draft": draft,
+                        "check": made.get("check"),
+                        **self._draft(draft, text=text, input=input, out=out)}
+            return made
+        if action == "check":
+            return self.looma.recipes.check(ops.recipe_ref(self.looma, ref or name))
         if action == "try" and not (base or engine or graph):
             if not ref and not name:
                 raise ops.OpError("try: нужен ref (вызов свежей версии) или name с base, engine "
@@ -1197,7 +1435,10 @@ class Server:
             raise ops.OpError(f"{action}: нужен ref")
         full = ops.recipe_ref(self.looma, ref)
         if action == "show":
-            return self.looma.recipes.get(full)
+            doc = self.looma.recipes.get(full.partition("@")[0])
+            if doc.get("kind") == "document":
+                doc = {**doc, "document": self.looma.recipes.document(full).get("document")}
+            return doc
         if action == "copy":
             return self.looma.recipes.copy(full, name)
         if action == "set":
@@ -1214,7 +1455,7 @@ class Server:
             return self.looma.recipes.close(full)
         if action == "remove":
             return self.looma.recipes.remove(full, force=bool(force))
-        raise ops.OpError(f"action {action!r}: бывает list, show, add, try, set, copy, "
+        raise ops.OpError(f"action {action!r}: бывает list, show, add, try, check, set, copy, "
                           "publish, unpublish, open, close, remove")
 
     def looma_access(self, action: str = "list", id: Optional[int] = None):  # noqa: A002

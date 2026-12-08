@@ -265,13 +265,16 @@ def cmd_models(args) -> None:
         # Сборки модели (шаг 5): обычный вызов идёт на любую.
         builds = m.get("builds") or []
         built = f" · сборки {', '.join(builds)}" if len(builds) > 1 else ""
+        # Модель на движке автора говорит на нескольких языках: все они видны.
+        spoken = f" · языки {ops.kinds_text(m['kinds'])}" if len(m.get("kinds") or []) > 1 else ""
         say(f"{m['id']:<{width}}  {m.get('kind') or 'text':<9} {state}{context}{vector}{over}"
-            + also + built + ops.model_price_text(m))
+            + spoken + also + built + ops.model_price_text(m))
     say("в манифесте модель указывают по имени: gpu: { шаг: { model: <имя> } }")
 
 
-def _model_lines(entry: dict) -> list:
-    """Своя модель подробно — строками для человека."""
+def _model_lines(entry: dict, environment: Optional[dict] = None) -> list:
+    """Своя модель подробно — строками для человека. `environment`: окружение
+    версии движка автора (`ops.engine_environment`)."""
     row = ops.entry_row(entry)
     lines = [f"{row['name']}: {row['form']}, {row['kind']}, "
              f"{ops.ENTRY_STATES.get(row['status'], row['status'])}, {row['publication']}"]
@@ -279,6 +282,8 @@ def _model_lines(entry: dict) -> list:
         lines.append(f"  описание: {row['summary']}")
     if row.get("engine"):
         lines.append(f"  движок: {row['engine']}, версия {row.get('engine_version')}")
+    if ops.environment_text(environment):
+        lines.append(f"  окружение движка: {ops.environment_text(environment)}")
     if ops.topology_text(entry.get("topology")):
         lines.append(f"  топология движка: {ops.topology_text(entry['topology'])}; реплика "
                      "встаёт и перезапускается целиком, вызовы принимает ранг 0")
@@ -320,6 +325,14 @@ def _model_lines(entry: dict) -> list:
     if row.get("review_note"):
         lines.append(f"  отклонена: {row['review_note']}")
     return lines
+
+
+def _entry_environment(looma, entry: dict) -> Optional[dict]:
+    """Окружение версии движка автора, на которой стоит модель."""
+    row = ops.entry_row(entry)
+    if not row.get("engine"):
+        return None
+    return ops.engine_environment(looma, row["engine"], row.get("engine_version"))
 
 
 def cmd_comfy(args) -> None:
@@ -427,6 +440,8 @@ def _draft_call(looma, model: str, args) -> None:
             sys.stdout.flush()
         say("")
         return
+    if kind == "document":
+        return _document_call(looma, model, doc, args)
     files = ops.upload_files(looma, getattr(args, "file", None))
     job = looma.recipes.call(model, inputs=fields if kind != "graph" else None, files=files,
                              wait=False)
@@ -456,8 +471,114 @@ def _draft_call(looma, model: str, args) -> None:
         _write_or_say(job.content(), args.out, result.get("content_type") or "")
 
 
+def _document_call(looma, model: str, doc: dict, args) -> None:
+    """Вызов рецепта-документа (черновика). Язык из флага (`--image`, `--video`,
+    `--embed`, `--rerank`, `--path`/`--data`), без флага первый язык его движка.
+    Документ уходит движку заголовками, тело это обычный запрос языка."""
+    kinds = [k for k in doc.get("kinds") or [] if k != "api"]
+    text = getattr(args, "text", None) or ""
+    fields = ops.recipe_of(getattr(args, "input", None)) if getattr(args, "input", None) else None
+    if getattr(args, "image", None) is not None:
+        language, text = "image", args.image or text
+    elif getattr(args, "video", None) is not None:
+        language, text = "video", args.video or text
+    elif getattr(args, "embed", None) is not None:
+        language, text = "embedding", args.embed or text
+    elif getattr(args, "rerank", None) is not None:
+        language, text = "rerank", args.rerank or text
+    elif getattr(args, "path", None) is not None or getattr(args, "data", None) is not None \
+            or getattr(args, "data_file", None):
+        language = "api"
+    else:
+        language = kinds[0] if kinds else "api"
+    if language == "image":
+        out = args.out or "image.png"
+        Path(out).write_bytes(looma.image(model, text)[0])
+        return say(f"изображение: {out}")
+    if language == "video":
+        say("задание на видео поставлено; спящая модель сначала поднимается, это минуты")
+        data = looma.video(model, text, wait=True).content()
+        out = args.out or "video" + _video_suffix(data)
+        Path(out).write_bytes(data)
+        return say(f"видео: {out}")
+    if language == "embedding":
+        vector = looma.embed(model, text or "проверка")[0]
+        return say(f"вектор длиной {len(vector)}: {vector[:4]}…")
+    if language == "rerank":
+        docs = getattr(args, "doc", None) or []
+        if not docs:
+            raise Stop(f"{model} отвечает rerank: `looma call {model} --rerank \"запрос\" "
+                       "--doc текст --doc текст`")
+        for row in looma.rerank(model, text, docs):
+            say(f"  {row['relevance_score']:.4f}  {docs[row['index']][:80]}")
+        return
+    if language == "text":
+        for piece in looma.chat_stream(model, text or "Привет! Ответь одним словом."):
+            sys.stdout.write(piece)
+            sys.stdout.flush()
+        return say("")
+    body = _body_of(args) if getattr(args, "data", None) is not None \
+        or getattr(args, "data_file", None) else fields if fields is not None else (text or None)
+    answer = looma.run(model, getattr(args, "path", None) or "/",
+                       method=getattr(args, "method", None) or "POST", body=body)
+    say(f"ответ {answer.status}")
+    _write_or_say(answer.content, args.out, answer.headers.get("content-type", ""))
+
+
+def _document_add(looma, ref: str, args) -> dict:
+    """`looma recipe add|try <имя> --document файл.json --base|--engine`. Без
+    цели у своего документа берётся прежняя: та же модель или та же версия
+    движка."""
+    base, engine = args.base or "", args.engine or ""
+    if not base and not engine:
+        try:
+            known = looma.recipes.get(ops.recipe_ref(looma, ref).partition("@")[0])
+        except (LoomaError, ops.OpError):
+            known = {}
+        if known.get("kind") == "document" and known.get("mine"):
+            if known.get("target") == "engine":
+                engine = known.get("engine") or ""
+                if known.get("engine_version"):
+                    engine = f"{engine}@{known['engine_version']}"
+            else:
+                base = known.get("base") or ""
+    if bool(base) == bool(engine):
+        raise Stop("цель документа: --base автор/модель (модель на движке автора) или "
+                   "--engine автор/движок (движок без весов, считают его общие реплики), "
+                   "что-то одно")
+    if args.preset or args.set or args.graph or args.from_ or args.build or args.own:
+        raise Stop("у документа нет --preset, --set, --graph, --from, --build и --own: "
+                   "содержимое целиком в JSON документа и его файлах (--file имя=путь)")
+    return looma.recipes.add(ref, base=base, engine=engine,
+                             document=ops.read_document(args.document),
+                             files=ops.document_files(args.file),
+                             weights=getattr(args, "weights", None) or None,
+                             summary=args.summary or "",
+                             price=({} if args.free else ops.price_of(args.price))
+                             if (args.price or args.free) else None,
+                             trial=args.action == "try")
+
+
+def _document_lines(doc: dict) -> list:
+    """Рецепт-документ строками: цель, языки, файлы, проверка движком."""
+    target = (f"движок {doc.get('engine')} (общие реплики движка)"
+              if doc.get("target") == "engine" else f"модель {doc.get('base') or doc.get('on')}")
+    lines = [f"  цель: {target}; движок {doc.get('engine')}",
+             f"  зовут на языках: {ops.kinds_text(doc.get('kinds'))}"]
+    files = doc.get("files") or {}
+    if files:
+        lines.append("  файлы: " + ", ".join(
+            f"{name} ({about.get('bytes', 0)} байт)" for name, about in sorted(files.items())))
+    if doc.get("weights"):
+        lines.append("  веса: " + ", ".join(w.get("ref", "") for w in doc["weights"]))
+    if doc.get("check"):
+        lines.append(f"  проверка: {ops.check_text(doc['check'])}")
+    return lines
+
+
 def cmd_recipe(args) -> None:
-    """Рецепты: список, show, add, try, set, copy, publish, unpublish, open, close, rm."""
+    """Рецепты: список, show, add, try, check, set, copy, publish, unpublish, open,
+    close, rm."""
     looma = _looma(args)
     action, ref = args.action, args.ref
     try:
@@ -472,11 +593,25 @@ def cmd_recipe(args) -> None:
             raise Stop(f"какой рецепт? looma recipe {action} "
                        + ("<имя> --base <модель> --preset файл.json" if action == "add"
                           else "автор/рецепт"))
-        if action == "try" and not (args.base or args.engine or args.graph or args.from_):
+        if action == "try" and not (args.base or args.engine or args.graph or args.from_
+                                    or getattr(args, "document", None)):
             # Свежая версия своего рецепта черновиком.
             full = ops.recipe_ref(looma, ref)
             return _draft_call(looma, f"{full.partition('@')[0]}@"
                                       f"{full.partition('@')[2] or 'черновик'}", args)
+        if action in ("add", "try") and getattr(args, "document", None):
+            made = _document_add(looma, ref, args)
+            check = made.get("check") or {}
+            say(f"{made['ref']}: версия {made['version']}, документ"
+                + (f"; проверка: {ops.check_text(check)}" if check else ""))
+            if check.get("state") == "unchecked":
+                say(f"  проверить ещё раз: `looma recipe check {made['ref']}`; публикация "
+                    "требует пройденной проверки")
+            if action == "try":
+                return _draft_call(looma, f"{made['ref']}@{made['version']}", args)
+            say(f"  зовут по имени {made['ref']} на языках "
+                f"{ops.kinds_text(made.get('kinds'))}; {ops.recipe_call(made)}")
+            return
         if action in ("add", "try"):
             if sum(bool(x) for x in (args.base, args.engine, args.graph or args.from_)) != 1:
                 raise Stop("рецепт чего? --base <модель> --preset файл.json (настройка поверх "
@@ -541,8 +676,20 @@ def cmd_recipe(args) -> None:
                     f"`looma model add <имя> --recipe {made['ref']}`")
             return
         full = ops.recipe_ref(looma, ref)
+        if action == "check":
+            found = looma.recipes.check(full)
+            say(f"{found.get('ref', full)}@{found.get('version')}: {ops.check_text(found)}")
+            return
         if action == "show":
-            doc = looma.recipes.get(full)
+            doc = looma.recipes.get(full.partition("@")[0])
+            if doc.get("kind") == "document":
+                shown = looma.recipes.document(full)
+                if args.out:
+                    Path(args.out).write_text(json.dumps(shown.get("document"),
+                                                         ensure_ascii=False, indent=2) + "\n")
+                    return say(f"документ версии {shown['version']}: {args.out}")
+                doc = {**doc, "document": shown.get("document"),
+                       "document_version": shown.get("version")}
             if args.json:
                 return say(json.dumps(doc, ensure_ascii=False, indent=2))
             say(f"{doc['ref']}: {ops.RECIPE_KINDS.get(doc.get('kind'), doc.get('kind'))} на "
@@ -581,13 +728,19 @@ def cmd_recipe(args) -> None:
                     say(f"  выход не назван, по имени граф не зовут: `looma comfy inspect "
                         f"{doc['ref']} --write {doc['name']}.comfy.yaml`, потом `looma recipe add "
                         f"{doc['name']} --from {doc['name']}.comfy.yaml`")
+            elif doc.get("kind") == "document":
+                for line in _document_lines(doc):
+                    say(line)
+                content = doc.get("document")
             else:
                 content = doc.get("preset") if doc.get("kind") == "preset" else doc.get("fields")
             for line in json.dumps(content or {}, ensure_ascii=False, indent=2).splitlines():
                 say("    " + line)
             if len(doc.get("versions") or []) > 1:
                 say("  версии: " + ", ".join(
-                    f"{v['number']} ({ops.version_state(v)})" for v in doc["versions"]))
+                    f"{v['number']} ({ops.version_state(v)}"
+                    + (f", {ops.check_text(v['check']).split(':')[0]}" if v.get("check") else "")
+                    + ")" for v in doc["versions"]))
             return
         if action == "copy":
             made = looma.recipes.copy(full, args.name or "")
@@ -782,13 +935,9 @@ def cmd_engine(args) -> None:
             if not looma.engines.mine().get("handle"):
                 raise Stop("сначала задайте имя автора, с него начинаются имена движков: "
                            "`looma model name <имя>`")
-            try:
-                data, kind, files = ops.pack_engine(root)
-            except PackError as exc:
-                raise Stop(str(exc)) from None
-            say(f"папка {root.resolve().name}: {len(files)} файлов, {len(data) // 1024} КБ в архиве")
+            data, kind, files, notes = _engine_archive(args, root, own=True)
             made = looma.engines.try_archive(data, kind=kind)
-            for line in ops.layer_lines(made):
+            for line in ops.layer_lines(made) + notes:
                 say(line)
             version = made.get("submitted")
             shape = next((v.get("topology") for v in made.get("versions") or []
@@ -808,6 +957,13 @@ def cmd_engine(args) -> None:
                    f"{made['ref']}` (встанет на свой узел; узлы: `looma node list`). "
                    "Уже есть модель: `looma model set <имя> --engine-version "
                    f"{version}`" if kind == "engine" else _how_to_use(made)))
+            if kind == "engine":
+                # Языки движка: модель на нём отвечает на адресах площадки (Д7).
+                from loomafloat import ranks
+
+                handle = looma.engines.mine().get("handle") or "автор"
+                say(ops.language_calls(ranks.read_manifest(root).get("kinds") or [],
+                                       f"{handle}/<имя>"))
         elif action == "submit":
             github = bool(args.repo or args.commit)
             if github and (not args.repo or not args.commit):
@@ -819,26 +975,26 @@ def cmd_engine(args) -> None:
             if not looma.engines.mine().get("handle"):
                 raise Stop("сначала задайте имя автора, с него начинаются имена движков: "
                            "`looma model name <имя>`")
+            notes: list = []
             if github:
+                if args.image_repo:
+                    raise Stop("--image-repo собирает образ из папки: подайте папку, "
+                               "`looma engine submit <папка> --image-repo …`; из GitHub "
+                               "образ берётся по готовому ref")
                 made = looma.engines.submit(repo=args.repo, commit=args.commit,
                                             path=args.path or "",
                                             kind="extension" if args.extension else "engine",
                                             fee=ops.fee_of(args.fee), own=args.own)
             else:
-                root = Path(name or ".")
-                try:
-                    data, kind, files = ops.pack_engine(root)
-                except PackError as exc:
-                    raise Stop(str(exc)) from None
-                say(f"папка {root.resolve().name}: {len(files)} файлов, "
-                    f"{len(data) // 1024} КБ в архиве")
+                data, kind, files, notes = _engine_archive(args, Path(name or "."),
+                                                           own=args.own)
                 if args.own:
                     made = looma.engines.try_archive(data, kind=kind)
                 else:
                     made = looma.engines.submit_archive(data, kind=kind,
                                                         fee=ops.fee_of(args.fee),
                                                         origin=args.origin or "")
-            for line in ops.layer_lines(made):
+            for line in ops.layer_lines(made) + notes:
                 say(line)
             if args.own:
                 say(f"версия {made.get('submitted')} без ревью: работает только на ваших "
@@ -877,6 +1033,20 @@ def cmd_engine(args) -> None:
         raise Stop(str(exc)) from None
 
 
+def _engine_archive(args, root: Path, *, own: bool) -> tuple:
+    """Архив папки движка для подачи; образ по Dockerfile kit собирает и
+    отправляет в реестр автора (`ops.engine_archive`). Ответ: (архив, вид,
+    файлы, заметки после подачи)."""
+    try:
+        found = ops.engine_archive(root, own=own, image_repo=args.image_repo or "",
+                                   arch=args.arch, say=say)
+    except PackError as exc:
+        raise Stop(str(exc)) from None
+    say(f"папка {root.resolve().name}: {len(found['files'])} файлов, "
+        f"{len(found['data']) // 1024} КБ в архиве")
+    return found["data"], found["kind"], found["files"], found["notes"]
+
+
 def _engine_run(args) -> None:
     """Ранги движка у себя: процессы по договору и канал между ними вместо
     агента (`loomafloat/ranks.py`). Без площадки и входа."""
@@ -894,7 +1064,7 @@ def _engine_run(args) -> None:
     try:
         code = ranks.run(Path(args.name or "."), ranks=args.ranks, port=args.port,
                          python=args.python, model=args.weights or "", options=options,
-                         say=say)
+                         say=say, build=args.build)
     except ranks.RanksError as exc:
         raise Stop(str(exc)) from None
     if code:
@@ -1123,6 +1293,11 @@ def cmd_model(args) -> None:
             if weights:
                 say(f"веса проходят: safetensors, "
                     f"{weights.get('weights_bytes', 0) / 2**30:.1f} ГиБ, своего кода модели нет")
+            environment = ops.engine_environment(looma, found.get("engine") or args.engine or "")
+            if ops.environment_text(environment):
+                say(f"движок {found.get('engine') or args.engine}: окружение "
+                    f"{ops.environment_text(environment)}")
+            needs = ops.NODE_NEEDS.get((environment or {}).get("kind") or "")
             where = ("на вашем узле " + args.node if args.node else
                      "на ваших узлах" if args.own else "в сети")
             if found.get("topology") and ops.topology_text(found["topology"]):
@@ -1140,6 +1315,11 @@ def cmd_model(args) -> None:
                                                    else "целиком на одном узле"))
             else:
                 say(f"сейчас модель поставить некуда: {found.get('error')}")
+            if not found.get("fits") and needs:
+                say(f"окружению движка нужен {needs}; почему не годится каждый свой узел: "
+                    "`looma node list`")
+            for note in found.get("notes") or []:
+                say(note)
         elif action == "add":
             if args.from_:
                 raise Stop(GRAPH_IS_RECIPE)
@@ -1161,7 +1341,7 @@ def cmd_model(args) -> None:
                     "ваш, подтвердите это входом через HuggingFace (`looma hf login`): "
                     "модель станет вашей, с вашей ценой")
                 return
-            for line in _model_lines(made):
+            for line in _model_lines(made, _entry_environment(looma, made)):
                 say(line)
             if made.get("note"):
                 say(made["note"])
@@ -1240,7 +1420,7 @@ def cmd_model(args) -> None:
                     f"; рецептов, которые на ней работали: {gone['dependents']}"
                     if gone.get("dependents") else ""))
                 return
-            for line in _model_lines(entry):
+            for line in _model_lines(entry, _entry_environment(looma, entry)):
                 say(line)
     except ops.OpError as exc:
         raise Stop(str(exc)) from None
@@ -1352,11 +1532,35 @@ def cmd_call(args) -> None:
         say(f"дождаться и забрать: `looma job {job.id} --wait --out .` (файл ляжет в "
             "текущую папку под номером задания)")
         return
+    if getattr(args, "embed", None) is not None:
+        vectors = looma.embed(model, args.embed or args.text or "", **pin)
+        say(f"векторов {len(vectors)}, длина {len(vectors[0]) if vectors else 0}")
+        if args.out:
+            _write_or_say(json.dumps(vectors).encode(), args.out)
+        elif vectors:
+            say(f"  {vectors[0][:4]}…")
+        return
+    if getattr(args, "rerank", None) is not None:
+        if not args.doc:
+            raise Stop("rerank: документы --doc текст, можно несколько раз")
+        for row in looma.rerank(model, args.rerank, args.doc, **pin):
+            say(f"  {row['relevance_score']:.4f}  {args.doc[row['index']][:80]}")
+        return
     if args.image is None and args.video is None and args.path is None \
             and args.data is None and not args.data_file:
         # Без флагов: род модели из каталога. Рецепт-граф делает изображение,
-        # видео или отвечает своим API, а не чатом.
+        # видео или отвечает своим API, а не чатом. Модель на движке автора
+        # говорит на языках движка: берётся первый (`kinds`).
         kind = _kind_of(looma, model)
+        if kind in ("embedding", "rerank"):
+            if kind == "embedding" or not args.doc:
+                if kind == "rerank":
+                    raise Stop(f"{model} отвечает rerank: `looma call {model} --rerank "
+                               "\"запрос\" --doc текст --doc текст`")
+                args.embed = args.text or ""
+                return cmd_call(args)
+            args.rerank = args.text or ""
+            return cmd_call(args)
         if kind in ("image", "video") and args.wait_not:
             # `--async` у изображения или видео: задание, ответ потом
             # (`looma job <номер> --out файл`).
@@ -1986,16 +2190,19 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--open", action="store_true", help="add: сразу открыть другим авторам")
     p.add_argument("--json", action="store_true", help="ответ целиком, JSON")
 
-    p = command("recipe", cmd_recipe, "рецепты: настройка поверх модели и граф ComfyUI (их зовут "
-                                      "по имени, у них цена и публикация), поля движка автора, с "
-                                      "версиями; открытые рецепты")
+    p = command("recipe", cmd_recipe, "рецепты: настройка поверх модели, документ для движка "
+                                      "автора и граф ComfyUI (их зовут по имени, у них цена и "
+                                      "публикация), поля движка автора, с версиями; открытые "
+                                      "рецепты")
     p.add_argument("action", nargs="?", default="list",
-                   choices=("list", "show", "add", "try", "set", "copy", "publish",
+                   choices=("list", "show", "add", "try", "check", "set", "copy", "publish",
                             "unpublish", "open", "close", "rm"),
                    help="list: свои и открытые рецепты (по умолчанию); show: подробно, с "
-                        "версиями; add: завести рецепт или новую версию своего; try: то же и "
+                        "версиями (у документа --out файл.json сохраняет документ); add: "
+                        "завести рецепт или новую версию своего; try: то же и "
                         "сразу позвать черновиком (без --base, --engine, --graph: позвать свежую "
-                        "версию); set: цена (надбавка у настройки, за вызов у графа) и "
+                        "версию); check: проверить документ движком ещё раз (автор/рецепт@N "
+                        "или свежую); set: цена (надбавка у настройки, за вызов у графа) и "
                         "описание; copy: копия открытого рецепта у себя (модель из рецепта "
                         "полей: `looma model add <имя> --recipe`); publish: опубликовать, "
                         "чтобы рецепт звали все "
@@ -2016,14 +2223,24 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--preset", metavar="файл.json",
                    help="add: настройка: system, template, inputs, params (у изображений и "
                         "видео prompt)")
-    p.add_argument("--engine", metavar="автор/движок", help="add: движок автора для рецепта полей")
+    p.add_argument("--engine", metavar="автор/движок",
+                   help="add: движок автора для рецепта полей; с --document цель документа: "
+                        "движок без весов, считают его общие реплики")
+    p.add_argument("--document", metavar="файл.json",
+                   help="add, try: рецепт-документ, JSON для движка, который объявил блок "
+                        "recipes в looma-engine.yaml; цель --base автор/модель или --engine; "
+                        "файлы --file имя=путь, веса каталога --weights; движок проверяет его при "
+                        "сохранении")
+    p.add_argument("--weights", action="append", metavar="автор/веса@N",
+                   help="add с --document: слой весов, который документ называет (LoRA, "
+                        "большие файлы), можно несколько раз")
     p.add_argument("--set", action="append", metavar="поле=значение",
                    help="add с --engine: поле движка, можно несколько раз")
     p.add_argument("--summary", help="add, set: одна строка")
     p.add_argument("--price", nargs="+", metavar="единица=рубли",
-                   help="add, set: у настройки надбавка к цене модели, например out=0.5 "
-                        "(единицы in, out, image, second); у графа ComfyUI цена за вызов, "
-                        "call=3")
+                   help="add, set: у настройки и документа надбавка к цене модели, например "
+                        "out=0.5 (единицы in, out, image, second, call по языкам модели); у "
+                        "графа ComfyUI цена за вызов, call=3")
     p.add_argument("--free", action="store_true", help="set: без надбавки (у графа бесплатно)")
     p.add_argument("--force", action="store_true",
                    help="rm: убрать и опубликованный рецепт (его зовут клиенты)")
@@ -2031,9 +2248,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--input", action="append", metavar="поле=значение",
                    help="try: поле входа настройки или вход движка, можно несколько раз")
     p.add_argument("--file", action="append", metavar="имя=путь",
-                   help="try у полей движка или графа: файл, имя как в движке или графе")
+                   help="add с --document: файл документа (до 16 файлов по 8 МБ; имя=sha256:… "
+                        "берёт файл прежней версии); try у полей движка или графа: файл, имя "
+                        "как в движке или графе")
     p.add_argument("--out", metavar="файл или папка",
-                   help="try: куда сохранить ответ (у графа папка для файлов)")
+                   help="try: куда сохранить ответ (у графа папка для файлов); show у "
+                        "документа: файл для документа")
     p.add_argument("--no-wait", action="store_true", help="try: не ждать задания")
     p.add_argument("--name", help="copy: имя копии")
     p.add_argument("--graph", metavar="граф.json",
@@ -2088,12 +2308,22 @@ def parser() -> argparse.ArgumentParser:
                    help="run: порт ранга 0, к нему идут вызовы и /health (по умолчанию 8000)")
     p.add_argument("--python", help="run: Python с пакетами движка для команды `python …` "
                                     "(по умолчанию python3 или python из PATH)")
+    p.add_argument("--build", action="store_true",
+                   help="run: образ движка собрать здесь по Dockerfile, даже если в "
+                        "environment.image есть ref")
     p.add_argument("--weights", metavar="владелец/репозиторий",
                    help="run: репозиторий весов HuggingFace в LOOMA_MODEL, как у модели")
     p.add_argument("--option", action="append", metavar="поле=значение",
                    help="run: поле рецепта в LOOMA_ENGINE_OPTIONS; можно несколько раз")
     p.add_argument("--own", action="store_true",
                    help="submit: версия без ревью, только на свои узлы (как try)")
+    p.add_argument("--image-repo", metavar="реестр/путь",
+                   help="try, submit: собрать образ по Dockerfile из environment.image здесь "
+                        "(docker buildx), отправить в этот репозиторий (ghcr.io/вы/движок) и "
+                        "подать по отпечатку. У try по умолчанию из LOOMA_IMAGE_REPO")
+    p.add_argument("--arch", action="append", metavar="amd64,arm64",
+                   help="try, submit: под какие архитектуры собрать образ (по умолчанию "
+                        "amd64); можно через запятую")
     p.add_argument("--origin", help="submit из папки: ссылка на код, если он где-то "
                                     "опубликован (площадка её не проверяет)")
     p.add_argument("--repo", help="submit, по желанию вместо папки: открытый репозиторий "
@@ -2120,8 +2350,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--label", help="connect, rename: подпись узла")
     p.add_argument("--yes", action="store_true", help="disconnect: подтвердить")
 
-    p = command("call", cmd_call, "пробный вызов модели своим ключом: чат, изображение, свой "
-                                  "API, долгое вычисление")
+    p = command("call", cmd_call, "пробный вызов модели своим ключом на любом её языке: чат, "
+                                  "изображение, видео, эмбеддинги, rerank, свой API, долгое "
+                                  "вычисление")
     p.add_argument("model", help="модель: имя из `looma models` или автор/модель")
     p.add_argument("text", nargs="?", help="чат: сообщение")
     p.add_argument("--input", action="append", metavar="поле=значение",
@@ -2135,6 +2366,13 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--image", metavar="описание", help="изображение по описанию")
     p.add_argument("--video", metavar="описание",
                    help="видео по описанию: задание, ждёт готовности и сохраняет файл")
+    p.add_argument("--embed", metavar="текст",
+                   help="эмбеддинги: вектор текста (модель площадки или на движке автора с "
+                        "языком embedding)")
+    p.add_argument("--rerank", metavar="запрос",
+                   help="rerank: документы --doc по убыванию оценки")
+    p.add_argument("--doc", action="append", metavar="текст",
+                   help="с --rerank: документ, можно несколько раз")
     p.add_argument("--from", dest="source", action="append", metavar="файл",
                    help="с --image: исходное изображение для правки, можно несколько раз")
     p.add_argument("--path", help="свой API: путь у службы, например /tasks?fast=1")

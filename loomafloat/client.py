@@ -448,7 +448,12 @@ class Looma:
                            timeout=CALL_TIMEOUT_S, headers=self._headers())
         out = []
         for item in sorted(answer["data"], key=lambda d: d["index"]):
-            raw = base64.b64decode(item["embedding"])
+            vector = item["embedding"]
+            if isinstance(vector, list):
+                # Движок автора вправе ответить числами: тело ему уходит как есть.
+                out.append([float(x) for x in vector])
+                continue
+            raw = base64.b64decode(vector)
             out.append(list(struct.unpack(f"<{len(raw) // 4}f", raw)))
         return out
 
@@ -480,7 +485,8 @@ class Looma:
     def run(self, model: str, path: str = "/", *, method: str = "POST", body=None,
             headers: Optional[dict] = None, wait: bool = True,
             build: str = "") -> Union[Answer, Job]:
-        """Вызов модели со своим API (движок с `kinds: [api]`): запрос уходит
+        """Вызов своего API модели: он есть у любой модели на движке автора,
+        какие бы языки движок ни объявил, и у рецепта на ней. Запрос уходит
         службе как есть, ответ возвращается как есть. `model` — `автор/модель`,
         `path` — путь у службы со строкой запроса. `body`: байты, строка или
         объект (уйдёт JSON).
@@ -853,6 +859,21 @@ class Weights:
         return send_json("DELETE", self._url(ref), key=self.looma.key)
 
 
+def _recipe_file(value) -> dict:
+    """Файл рецепта-документа для запроса: путь или байты — base64 с типом,
+    `{"sha256": …}` файла прежней версии — как есть."""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.startswith("sha256:"):
+        return {"sha256": value[len("sha256:"):]}
+    if isinstance(value, (bytes, bytearray)):
+        return {"base64": base64.b64encode(bytes(value)).decode()}
+    path = Path(value).expanduser()
+    media = mimetypes.guess_type(path.name)[0] or ""
+    return {"base64": base64.b64encode(path.read_bytes()).decode(),
+            **({"content_type": media} if media else {})}
+
+
 class Recipes:
     """Записи рецептов каталога — то, на чём стоят `looma recipe` и MCP
     `looma_recipe`.
@@ -874,7 +895,14 @@ class Recipes:
     Каждая версия — черновик: автор зовёт её как `автор/рецепт@N`, свежую —
     `автор/рецепт@черновик`. Черновик настройки зовут как модель
     (`Looma.chat("anna/tone@2", …)`), черновик полей движка или графа —
-    заданием (`call`)."""
+    заданием (`call`).
+
+    Рецепт-документ (`document`): JSON и файлы для движка автора, который
+    объявил блок `recipes` в looma-engine.yaml. Цель — модель на таком движке
+    (`base`) или сам движок без весов (`engine`). Площадка документ не
+    разбирает: передаёт его движку ссылкой в заголовках каждого вызова, а
+    движок проверяет при сохранении версии (`check`). Зовут по имени на любом
+    языке движка: `chat`, `image`, `video`, `embed`, `rerank`, `run`."""
 
     def __init__(self, looma: Looma) -> None:
         self.looma = looma
@@ -894,17 +922,33 @@ class Recipes:
             engine: str = "", fields: Optional[dict] = None, summary: str = "",
             graph: Optional[dict] = None, description: str = "",
             price: Optional[dict] = None, build: str = "", own: bool = False,
-            trial: bool = False) -> dict:
+            trial: bool = False, document=None, files: Optional[dict] = None,
+            weights: Optional[Iterable[str]] = None) -> dict:
         """Завести рецепт или новую версию своего: настройка (`base`, `preset`,
         по желанию надбавка `price` в копейках и закреплённая сборка модели
         `build`), поля движка автора (`engine`, `fields`) или граф ComfyUI
         (`graph` в API-формате и по желанию `description`, текст описания
         `*.comfy.yaml`; `build` — сборка ComfyUI с наборами узлов вне общей
         сборки, `own` — считать на своих узлах автора). `trial` — проба: версию
-        зовут черновиком, по имени рецепт отвечает последней сохранённой."""
+        зовут черновиком, по имени рецепт отвечает последней сохранённой.
+
+        Рецепт-документ: `document` (любой JSON) с целью `base` (модель на
+        движке автора) или `engine` (`автор/движок` или `автор/движок@N`,
+        движок без весов), `files` (имя → путь, байты или `{"sha256": …}`
+        файла прежней версии) и `weights` (веса каталога `автор/веса@N`).
+        Отказ проверки движком приходит ошибкой с его словами: версия не
+        сохраняется."""
         body: dict = {"name": name}
         if trial:
             body["trial"] = True
+        if document is not None:
+            body.update(kind="document", document=document,
+                        **({"model": base} if base else {"engine": engine}))
+            if files:
+                body["files"] = {key: _recipe_file(value) for key, value in files.items()}
+            if weights:
+                body["weights"] = list(weights)
+            base, engine = "", ""
         if base:
             body.update(kind="preset", base=base, preset=preset or {})
             if build:
@@ -935,6 +979,24 @@ class Recipes:
         if price is not None:
             body["price"] = price
         return send_json("PATCH", self._url(ref), body, key=self.looma.key)
+
+    def document(self, ref: str) -> dict:
+        """Документ рецепта: `{ref, version, document, files, target, kinds, …}`;
+        `ref` может нести версию (`автор/рецепт@2`, `@черновик` — свежая своя)."""
+        name, _, version = ref.partition("@")
+        if version in ("черновик", "draft"):
+            version = ""
+        return get_json(self._url(name, "/document")
+                        + (f"?version={urllib.parse.quote(version)}" if version else ""),
+                        key=self.looma.key)
+
+    def check(self, ref: str) -> dict:
+        """Проверить версию своего рецепта-документа движком ещё раз:
+        `{state, text}`; state: passed, refused, unchecked, form."""
+        name, _, version = ref.partition("@")
+        return send_json("POST", self._url(name, "/check"),
+                         {"version": int(version)} if version.isdigit() else {},
+                         key=self.looma.key)
 
     def graph(self, ref: str, *, editor: bool = False) -> dict:
         """Граф рецепта ComfyUI: `{ref, version, graph, output?, inputs?, weights?}`;

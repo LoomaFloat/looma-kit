@@ -17,8 +17,8 @@ from typing import Callable, Optional, Tuple
 
 from loomafloat.client import Looma
 from loomafloat.http import LoomaError
-from loomafloat.pack import (MANIFEST, PackError, ignored, manifest_name, pack, pack_engine,  # noqa: F401
-                             patterns)
+from loomafloat.pack import (ENGINE_MANIFEST, MANIFEST, PackError, ignored,  # noqa: F401
+                             manifest_name, pack, pack_engine, patterns)
 
 TEMPLATES = Path(__file__).with_name("templates")
 #: Шаблоны в подсказках: `looma init --help`, MCP `looma_init`, отказ на чужое имя.
@@ -780,7 +780,14 @@ def weight_ref(looma, ref: str) -> str:
 
 WEIGHT_VISIBILITY = {"private": "видите только вы", "public": "открыта авторам"}
 RECIPE_KINDS = {"preset": "настройка", "fields": "поля движка автора",
-                "graph": "граф ComfyUI"}
+                "graph": "граф ComfyUI", "document": "документ"}
+#: Итог проверки рецепта-документа движком (Д4 задания «рецепты и языки»).
+CHECK_STATES = {"passed": "движок проверил", "refused": "движок отклонил",
+                "unchecked": "не проверена", "form": "проверена только форма документа"}
+#: Языки вызова модели словами и чем звать (`looma call`).
+LANGUAGES = {"text": "чат (текст)", "image": "изображения (--image)",
+             "video": "видео (--video)", "embedding": "эмбеддинги (--embed)",
+             "rerank": "rerank (--rerank с --doc)", "api": "свой API (--path)"}
 #: Рецепт по имени (`автор/рецепт[@версия]`), а не файл: граф берётся с площадки.
 RECIPE_REF = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}/[A-Za-z0-9][A-Za-z0-9._-]{1,62}(@\d+)?$")
 RECIPE_STATES = {"draft": "сохранена", "pending": "на проверке", "approved": "одобрена",
@@ -857,6 +864,74 @@ def kind_of(looma, model: str) -> str:
         return ""
     exact = [m for m in found if str(m.get("id") or "").lower() == model.lower()]
     return str((exact or found or [{}])[0].get("kind") or "")
+
+
+def kinds_of(looma, model: str) -> list:
+    """Языки модели или рецепта из каталога (`kinds` в /v1/models); у прежнего
+    сервера — один её род."""
+    try:
+        found = looma.models(model)
+    except LoomaError:
+        return []
+    exact = [m for m in found if str(m.get("id") or "").lower() == model.lower()]
+    row = (exact or found or [{}])[0]
+    return list(row.get("kinds") or ([row["kind"]] if row.get("kind") else []))
+
+
+def language_calls(kinds, model: str = "автор/модель") -> str:
+    """Как звать модель на движке с этими языками (`looma engine try`):
+    по адресам площадки на каждом языке и свой API, который есть всегда."""
+    calls = {"text": f"чат `looma call {model} \"привет\"`",
+             "image": f"изображения `looma call {model} --image \"описание\"`",
+             "video": f"видео `looma call {model} --video \"описание\"`",
+             "embedding": f"эмбеддинги `looma call {model} --embed \"текст\"`",
+             "rerank": f"rerank `looma call {model} --rerank \"запрос\" --doc текст`"}
+    parts = [calls[k] for k in kinds or () if k in calls]
+    parts.append(f"свой API `looma call {model} --path /путь`")
+    return "модель на нём зовут: " + "; ".join(parts)
+
+
+def kinds_text(kinds) -> str:
+    """Языки вызова словами: чем звать модель."""
+    return ", ".join(LANGUAGES.get(k, k) for k in kinds or ())
+
+
+def check_text(check: Optional[dict]) -> str:
+    """Итог проверки версии рецепта-документа движком словами."""
+    if not check:
+        return ""
+    state = CHECK_STATES.get(check.get("state"), check.get("state") or "")
+    text = str(check.get("text") or "").strip()
+    return state + (f": {text}" if text else "")
+
+
+def read_document(path: str):
+    """Документ рецепта из файла JSON (`looma recipe add --document`)."""
+    target = Path(path).expanduser()
+    if not target.is_file():
+        raise OpError(f"{path}: файла документа нет")
+    try:
+        return json.loads(target.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise OpError(f"{path}: не JSON ({exc}). Документ рецепта — JSON, который "
+                      "понимает движок") from None
+
+
+def document_files(pairs) -> dict:
+    """`имя=путь` → файлы рецепта-документа: имя для движка → путь;
+    `имя=sha256:…` — файл прежней версии без загрузки заново."""
+    out = {}
+    for pair in pairs or []:
+        name, sep, value = str(pair).partition("=")
+        if not sep or not name or not value:
+            raise OpError(f"--file {pair}: имя=путь к файлу")
+        if value.startswith("sha256:"):
+            out[name] = {"sha256": value.removeprefix("sha256:")}
+            continue
+        if not Path(value).expanduser().is_file():
+            raise OpError(f"--file {pair}: файла {value} нет")
+        out[name] = value
+    return out
 
 
 def recipe_ref(looma, ref: str) -> str:
@@ -1197,18 +1272,19 @@ def fee_text(fee: Optional[dict]) -> str:
     if fee.get("price_in") or fee.get("price_out"):
         parts.append(f"вход {rubles(fee.get('price_in') or 0)}, выход "
                      f"{rubles(fee.get('price_out') or 0)} за 1M токенов")
+    if fee.get("price_image"):
+        parts.append(f"{rubles(fee['price_image'])} за изображение")
+    if fee.get("price_second"):
+        parts.append(f"{rubles(fee['price_second'])} за секунду видео")
     return "; ".join(parts)
 
 
 def fee_of(pairs) -> dict:
-    """`call=0.2` (рубли за вызов) или `in=1 out=3` (рубли за 1M токенов) →
-    доля автора движка в копейках."""
-    fee = price_of(pairs)
-    extra = sorted(set(fee) - {"price_in", "price_out", "price_call"})
-    if extra:
-        raise EntryError("доля автора движка считается за вызов (call) или за токены "
-                         "(in и out)")
-    return fee
+    """`call=0.2`, `in=1 out=3`, `image=0.5`, `second=0.1` (рубли за вызов, за
+    1M токенов, за изображение, за секунду видео) → доля автора движка в
+    копейках. Модель на движке берёт долю в единицах того языка, на котором
+    её позвали."""
+    return price_of(pairs)
 
 
 def code_lines(code: dict) -> list:
@@ -1221,10 +1297,21 @@ def code_lines(code: dict) -> list:
         if source.get("origin"):
             where += f", ссылка автора {source['origin']} (площадка её не проверяет)"
     lines = [f"{code['ref']}: версия {code['number']}, {LAYER_KINDS.get(code.get('kind'), '')}",
-             f"  источник: {where}",
-             f"  команда: {' '.join(code.get('command') or []) or '—'}",
-             f"  зависимости: {', '.join(code.get('requirements') or []) or 'нет'}",
-             "  файлы:"]
+             f"  источник: {where}"]
+    if environment_text(code.get("environment")):
+        lines.append(f"  окружение: {environment_text(code['environment'])}")
+    environment = code.get("environment") or {}
+    pinned = environment.get("kind") == "image" and environment.get("ref")
+    if not code.get("files"):
+        files = "  файлы: нет, код движка в образе"
+    elif pinned:
+        # Папку образа по отпечатку читает ревью рядом с образом, а узел
+        # берёт только образ.
+        files = "  файлы (по ним собран образ; на узел они не едут, код движка в образе):"
+    else:
+        files = "  файлы:"
+    lines += [f"  команда: {' '.join(code.get('command') or []) or '—'}",
+              f"  зависимости: {', '.join(code.get('requirements') or []) or 'нет'}", files]
     lines += [f"    {f['name']} ({f['size']} Б)" for f in code.get("files") or []]
     lines.append(f"  файл целиком: looma engine code {code['ref']} --file <путь>")
     return lines
@@ -1241,7 +1328,7 @@ def layer_lines(layer: dict) -> list:
         lines.append(f"  начислено с начала месяца: {rubles(layer['earned'])}")
     for version in layer.get("versions") or []:
         source = version.get("source") or {}
-        # Движок-образ ревью не проходит: его версию одобряет сборка образа.
+        # Образ в песочнице площадки ревью не проходит: его версию одобряет сборка.
         states = IMAGE_STATES if version.get("form") == "image" else LAYER_STATES
         state = states.get(version["status"], version["status"])
         if version.get("review") == "own" and version["status"] == "approved":
@@ -1254,8 +1341,12 @@ def layer_lines(layer: dict) -> list:
         if fee_text(version.get("fee")):
             line += f", доля: {fee_text(version.get('fee'))}"
         lines.append(line)
+        if environment_text(version.get("environment")):
+            lines.append(f"    окружение: {environment_text(version['environment'])}")
         if topology_text(version.get("topology")):
             lines.append(f"    топология: {topology_text(version['topology'])}")
+        if version.get("memory_note"):
+            lines.append(f"    память машины: {version['memory_note']}")
         if version.get("note"):
             lines.append(f"    {version['note']}" if version.get("form") == "image"
                          else f"    ревью: {version['note']}")
@@ -1388,6 +1479,210 @@ def job_lines(doc: dict) -> list:
         kind = " (просмотр)" if item.get("type") == "temp" else ""
         out.append(f"  файл {item['index']}: {where}{item.get('filename')}{kind}, "
                    f"{size_text(item.get('bytes'))}")
+    return out
+
+
+def environment_text(environment: Optional[dict]) -> str:
+    """Окружение версии движка строкой: образ по отпечатку, образ в песочнице
+    площадки, Python или без окружения. Пусто, если API его не назвал."""
+    found = environment or {}
+    kind = found.get("kind")
+    if kind == "image":
+        if not found.get("ref"):
+            return (f"образ по {found.get('dockerfile') or 'Dockerfile'}, его собирает площадка "
+                    "и запускает в песочнице на своих машинах")
+        parts = [f"образ {found['ref']}"]
+        if found.get("architectures"):
+            parts.append("под " + ", ".join(found["architectures"]))
+        if found.get("size"):
+            parts.append(f"{int(found['size']) / 2**30:.1f} ГиБ")
+        base = (found.get("base") or {}).get("ref")
+        if base:
+            parts.append(f"база {base}")
+        return ", ".join(parts)
+    if kind == "none":
+        return "без окружения: команда в папке движка"
+    if kind == "python":
+        count = len(found.get("requirements") or [])
+        return "Python узла" + (f" и пакеты pip ({count})" if count else ", без своих пакетов")
+    return ""
+
+
+#: Что нужно узлу под окружение движка; называется, когда модели некуда встать.
+NODE_NEEDS = {
+    "image": ("узел с Linux и агентом 0.1.73 или новее, запущенным обычной командой "
+              "подключения; под образ с видеокартой нужен драйвер NVIDIA. На Mac и в "
+              "Windows (WSL2) образ не запускается"),
+    "none": "агент 0.1.73 или новее; подходят узлы на Linux, Windows (WSL2) и Mac",
+    "python": ("агент 0.1.73 или новее, если в манифесте есть блок environment, ${ИМЯ} в "
+               "команде или параметры pip в зависимостях (и в прежнем манифесте без блока); "
+               "подходят узлы на Linux, Windows (WSL2) и Mac"),
+}
+
+
+def engine_environment(looma: Looma, ref: str, version=None) -> Optional[dict]:
+    """Окружение версии движка автора: из каталога движков, иначе из своих
+    версий. Без номера: версия, которую берёт каталог. Не нашлось или API не
+    ответил: None, показ без окружения."""
+    if "/" not in str(ref or ""):
+        return None
+    try:
+        for item in looma.entries.engines().get("engines") or []:
+            if item.get("id") == ref and (version is None or item.get("version") == version) \
+                    and item.get("environment"):
+                return item["environment"]
+        for layer in looma.engines.mine().get("layers") or []:
+            if layer.get("ref") != ref:
+                continue
+            for row in layer.get("versions") or []:
+                if row.get("environment") and (
+                        row.get("number") == version if version is not None
+                        else row.get("status") == "approved"):
+                    return row["environment"]
+    except LoomaError:
+        return None
+    return None
+
+
+def engine_archive(root: Path, *, own: bool, image_repo: str = "", arch=None,
+                   say: Callable[[str], None] = print, build_tail: bool = False) -> dict:
+    """Папка движка архивом для подачи (`looma engine try` и `submit`).
+
+    Окружение `image` с Dockerfile: на своих узлах и на узлах сети образ
+    работает по отпечатку, а собрать его узел не может. Поэтому образ здесь
+    собирает `docker buildx` (`loomafloat/images.py`) из файлов подачи и
+    отправляет в реестр автора, а в `looma-engine.yaml` архива вписывается
+    `ref`; папка автора не меняется. Собирается, когда отпечатка нет или когда
+    образ из `ref` собран не из нынешней папки (тег `src-…` не совпал), а
+    реестр назван (`--image-repo`, у своего кода и `LOOMA_IMAGE_REPO`). Код на
+    ревью с одним Dockerfile без `--image-repo` идёт прежним путём: образ
+    собирает площадка и запускает в песочнице.
+
+    Ответ: `data`, `kind`, `files` (что вошло), `image` (собранный образ или
+    пусто), `notes` (что сказать автору после подачи), `warnings` (что уже
+    сказано в `say` до подачи; MCP возвращает их в ответе). `build_tail`:
+    последние строки неудачной сборки в тексте отказа, когда `say` их не
+    показывает автору."""
+    from loomafloat import images, ranks
+
+    root = root.resolve()
+    data, kind, files = pack_engine(root)
+    out = {"data": data, "kind": kind, "files": files, "image": "", "notes": [],
+           "warnings": []}
+
+    def warn(text: str) -> None:
+        say(text)
+        out["warnings"].append(text)
+
+    if kind != "engine":
+        if image_repo:
+            raise OpError("--image-repo: образ бывает у движка, у расширения его нет")
+        return out
+    text = (root / ENGINE_MANIFEST).read_text(encoding="utf-8")
+    try:
+        manifest = ranks.parse_manifest(text)
+    except ranks.RanksError as exc:
+        raise OpError(str(exc)) from None
+    environment = manifest["environment"]
+    if environment["kind"] != "image":
+        if manifest["boxed"] and own:
+            raise OpError("старый блок image на своих узлах не работает: опишите образ в "
+                          "environment.image (ref готового образа или dockerfile, тогда kit "
+                          "соберёт его здесь и отправит в ваш реестр)")
+        if image_repo:
+            raise OpError("--image-repo: окружение движка не image, собирать образ не из чего")
+        return out
+    ref, dockerfile = environment.get("ref") or "", environment.get("dockerfile") or ""
+    try:
+        if ref:
+            images.check_ref(ref)
+        if image_repo and not dockerfile:
+            raise OpError("--image-repo: в environment.image нет dockerfile, собирать не по чему")
+        repo = images.repo_of(image_repo, own=own)
+    except images.ImageError as exc:
+        raise OpError(str(exc)) from None
+    if not dockerfile:
+        return out
+    if not (root / dockerfile).is_file():
+        raise OpError(f"environment.image.dockerfile: в папке нет {dockerfile}")
+    context = images.context_files(root, files, dockerfile)
+    tag = images.source_tag(root, context)
+    engine = manifest["name"] or "<движок>"
+    if ref:
+        ref_repo, ref_tag, _digest = images.split_ref(ref)
+        base = images.from_only((root / dockerfile).read_text(encoding="utf-8",
+                                                               errors="replace"))
+        # Dockerfile из одной строки FROM того же образа ничего не добавляет:
+        # образ из ref и есть он.
+        current = ref_tag == tag or base == ref
+        if current and arch is None and (not image_repo or ref_repo == repo or base == ref):
+            if ref_tag == tag:
+                say(f"образ из environment.image.ref собран из этой папки ({tag}): "
+                    "сборка не нужна")
+            return out
+        if not repo:
+            review = ("" if own else ", а ревью увидит Dockerfile и папку, которые с ним не "
+                      "совпадают")
+            if images.SOURCE_TAG.match(ref_tag):
+                warn(f"образ из environment.image.ref собран из другой версии папки ({ref_tag}, "
+                     f"а папка сейчас даёт {tag}): правки в него не попали, на узел уйдёт "
+                     f"прежний образ{review}. Пересоберите: --image-repo {ref_repo}")
+            else:
+                warn(f"в подачу идёт образ из environment.image.ref как есть: правки "
+                     f"{dockerfile} и файлов папки в него не попадают{review}. "
+                     "Если вы их меняли, пересоберите образ: --image-repo "
+                     f"ghcr.io/<вы>/{engine}")
+            return out
+    elif not own and not image_repo:
+        out["notes"].append(
+            "образ по одному Dockerfile собирает площадка и запускает в песочнице на своих "
+            "машинах, одним рангом. Чтобы образ работал на узлах сети и с рангами, соберите "
+            "его здесь: `looma engine submit <папка> --image-repo <реестр>/<движок>`")
+        return out
+    if not repo:
+        raise OpError(
+            f"на своих узлах образ запускается по отпечатку, а собрать его по {dockerfile} "
+            "узел не может. Назовите реестр, куда kit отправит образ: --image-repo "
+            f"ghcr.io/<вы>/{engine} (или переменная {images.REPO_ENV}), войдя в него "
+            "`docker login`. Или соберите образ сами (например, в GitHub Actions) и впишите "
+            "environment.image.ref: имя@sha256:…")
+    try:
+        images.ready()
+        targets = images.arches(arch)
+        slow = images.emulated(targets)
+        if slow:
+            say(f"сборка под {', '.join(slow)} на этой машине идёт через эмуляцию: образ с "
+                "CUDA или компиляцией собирается десятки минут. Быстрее собрать в CI "
+                "(GitHub Actions с push в реестр) и вписать готовый ref")
+        if not own and len(targets) > 1:
+            say(f"ревью читает каждую сборку образа ({', '.join(targets)}): собирайте только "
+                "те архитектуры, на которых движок нужен")
+        say(f"образ собирается по {dockerfile} под "
+            f"{', '.join('linux/' + a for a in targets)} и уходит в {repo}:{tag}; в сборку "
+            "идут только файлы подачи, без .env, .git и того, что в .loomaignore")
+        built = images.build_push(root, dockerfile, repo, tag, targets, files=context, say=say)
+        changed = images.with_ref(text, built)
+    except images.ImageError as exc:
+        message = str(exc)
+        if build_tail and exc.tail:
+            message += "\nпоследние строки сборки:\n" + "\n".join(exc.tail)
+        raise OpError(message) from None
+    if ranks.parse_manifest(changed)["environment"].get("ref") != built:
+        raise OpError(f"образ {built} собран, но вписать его в {ENGINE_MANIFEST} не вышло: "
+                      f"впишите environment.image.ref: \"{built}\" сами и подайте снова")
+    data, kind, files = pack_engine(root, manifest=changed)
+    out.update(data=data, files=files, image=built)
+    say(f"образ {built} в реестре; в подаче он вписан в environment.image.ref, папка не "
+        "изменилась")
+    note = images.visibility_note(repo)
+    if note:
+        # До подачи: закрытый образ площадка отклонит, и автор должен знать
+        # почему, ещё не прочитав отказ.
+        warn(note)
+    out["notes"].append(f"чтобы не собирать образ заново на каждую подачу, впишите в "
+                        f"{ENGINE_MANIFEST}: environment.image.ref: \"{built}\". После правок "
+                        "папки подавайте снова с --image-repo: kit сверит тег образа с папкой "
+                        "и соберёт новый")
     return out
 
 
@@ -1590,6 +1885,7 @@ def app_url(looma: Looma, app: str, environment: str) -> str:
     return url
 
 
-__all__ = ["OpError", "SKILLS", "SKILL_DIRS", "app_url", "assess", "check", "check_app",
-           "deploy", "init",
+__all__ = ["NODE_NEEDS", "OpError", "SKILLS", "SKILL_DIRS", "app_url", "assess", "check",
+           "check_app", "deploy", "engine_archive", "engine_environment", "environment_text",
+           "init",
            "install_skills", "skills_root", "templates", "validate", "LoomaError"]

@@ -382,9 +382,9 @@ python3 skills/looma-port/scripts/assess.py path/to/project   # без уста�
 | `looma validate [папка]` | проверка `looma.yaml` и проекта без релиза |
 | `looma models` | модели каталога: имя, тип, отвечает или спит |
 | `looma model …` | свои модели в каталоге: веса, адаптер; граф ComfyUI рецептом (`looma recipe`); [Свои модели](docs/own-models.md) |
-| `looma recipe …` | рецепты: настройку и граф ComfyUI зовут по имени, у них надбавка и публикация; черновики `автор/рецепт@N`; [Рецепты](docs/recipes.md) |
+| `looma recipe …` | рецепты: настройку, документ для движка автора и граф ComfyUI зовут по имени, у них надбавка и публикация; черновики `автор/рецепт@N`; [Рецепты](docs/recipes.md) |
 | `looma build …` | сборки: движок с расширениями, закрепить, присоединить к модели, свой код на ревью; [Сборки](docs/builds.md) |
-| `looma engine …` | свои движки и расширения: из папки на свои узлы без ревью (`try`) или на ревью площадки (`submit`), код одобренных движков (`code`); [Свой движок](docs/engines.md) |
+| `looma engine …` | свои движки и расширения на любом языке, в окружении `python`, `none` или своём образе: запуск у себя (`run`), из папки на свои узлы без ревью (`try`) или на ревью площадки (`submit`), код одобренных движков (`code`); [Свой движок](docs/engines.md) |
 | `looma deploy [папка]` | релиз на staging, с `--promote` сразу и на prod |
 | `looma check [--env staging] [--path /]` | запрос к сервису: код, время, начало ответа |
 | `looma status` · `looma logs [процесс] [--env] [-f]` | состояние и логи |
@@ -440,7 +440,8 @@ looma-kit/
 │                            builds.md, engines.md
 ├── examples/                код пяти сервисов из каталога; assistant, image-studio и
 │                            video-studio сборка кладёт в пакет шаблонами `looma init`
-├── engines/                 образцы движков (echo, llm, own-api, движки-образы *-box) и
+├── engines/                 образцы движков (echo, llm, own-api, ring, layers, llama-cpp,
+│                            perl-api, ring-image, образы в песочнице *-box) и
 │                            расширение echo-upper
 └── tests/
 ```

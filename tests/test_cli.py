@@ -506,9 +506,11 @@ def test_model_on_own_nodes_and_engine_fee(api, capsys):
     assert "доля: вход 1,00 ₽, выход 2,50 ₽ за 1M токенов" in out
     sent = json.loads([c for c in state.calls if c[:2] == ("POST", "/api/layers")][-1][3])
     assert sent["fee"] == {"price_in": 100, "price_out": 250}
+    # Доля в единицах любого языка вызова (задание «рецепты и языки»);
+    # незнакомая единица — отказ.
     code, _out, err = run(capsys, "engine", "submit", "--repo", "https://github.com/anna/echo",
-                          "--commit", "c" * 40, "--fee", "image=5")
-    assert code == 1 and "in и out" in err
+                          "--commit", "c" * 40, "--fee", "gpu=5")
+    assert code == 1 and "единицы: in, out, image, second, call" in err
 
     code, out, err = run(capsys, "model", "add", "parrot", "--engine", "anna/echo", "--own")
     assert code == 0, err
@@ -565,8 +567,12 @@ def test_цена_и_доля_за_вызов():
     assert "за вызов" in ops.fee_text({"price_call": 20, "price_out": 300}) \
         and "за 1M токенов" in ops.fee_text({"price_call": 20, "price_out": 300})
     assert ops.entry_price({"price": {"price_call": 150}}) == "за вызов 1,50 ₽"
+    # Доля в единицах любого языка вызова (задание «рецепты и языки»):
+    # модель на движке платит её в единицах языка, на котором её позвали.
+    assert ops.fee_of(["image=1", "second=0,1"]) == {"price_image": 100, "price_second": 10}
+    assert "за изображение" in ops.fee_text({"price_image": 100})
     with pytest.raises(ops.EntryError, match="call"):
-        ops.fee_of(["image=1"])
+        ops.fee_of(["gpu=1"])
 
 
 def test_own_engine_from_a_folder_on_own_nodes(api, capsys, tmp_path):

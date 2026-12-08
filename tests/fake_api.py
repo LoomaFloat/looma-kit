@@ -217,10 +217,13 @@ def make_handler(state: State):
                     shape = ({"ranks": {"min": 2, "max": 4}, "cards": 1, "weights": "split"}
                              if b"topology:" in engine_text else None)
                     state.engine_archives = getattr(state, "engine_archives", []) + [names]
+                    state.engine_manifests = getattr(state, "engine_manifests", []) + \
+                        [engine_text.decode()]
+                    environment = _environment(engine_text.decode()) if engine_text else None
                 elif len(doc.get("commit") or "") != 40:
                     return self._error(400, "commit: коммит целиком, 40 знаков")
                 else:
-                    comfy, shape = False, None
+                    comfy, shape, environment = False, None, None
                 kind = doc.get("kind") or "engine"
                 name = ("kjnodes" if comfy else "upper") if kind == "extension" else "echo"
                 ref = f"{state.handle}/{name}"
@@ -246,7 +249,8 @@ def make_handler(state: State):
                     **({"topology": shape} if kind == "engine"
                        else {}),
                     **({} if shape or kind != "engine"
-                       else {"topology": {"ranks": {"min": 1, "max": 1}, "cards": 1}})})
+                       else {"topology": {"ranks": {"min": 1, "max": 1}, "cards": 1}}),
+                    **({"environment": environment} if environment else {})})
                 if own:
                     layer["own"] = number
                 return self._send(200, {**layer, "submitted": number})
@@ -470,6 +474,18 @@ def make_handler(state: State):
                 return self._entries(method, path, body)
             if path == "/api/layers" or path.startswith("/api/layers/"):
                 return self._layers(method, path, body)
+            if path == "/api/engines" and method == "GET":
+                # Каталог движков: движки автора с окружением одобренной версии.
+                found = []
+                for layer in getattr(state, "layers", []):
+                    version = next((v for v in layer["versions"]
+                                    if v["status"] == "approved"), None)
+                    if layer["kind"] == "engine" and version is not None:
+                        found.append({"id": layer["ref"], "version": version["number"],
+                                      "review": version["review"],
+                                      "environment": version.get("environment")
+                                      or {"kind": "python", "requirements": []}})
+                return self._send(200, {"engines": found})
             if path == "/api/comfyui/extensions":
                 return self._send(200, {"extensions": [COMFY_SET]})
             if path == "/api/comfyui/editor" and method == "POST":
@@ -591,9 +607,11 @@ def make_handler(state: State):
                                          "weights": "split"},
                             "error": "" if fits else
                             f"Сейчас ранги движка в сети не встают: {ranks['why']}"})
+                    notes = getattr(state, "check_notes", None)
                     return self._send(200, {"engine": doc["engine"], "model": {}, "flags": {},
                                             "fits": True, "stages": 1, "nodes_fit": 1,
-                                            "error": "", "weights": None})
+                                            "error": "", "weights": None,
+                                            **({"notes": notes} if notes else {})})
                 if "pickle" in doc["repo"]:
                     return self._error(403, "веса лежат только в pickle: нужен safetensors")
                 return self._send(200, {"engine": doc.get("engine", "torch"), "model": {},
@@ -653,8 +671,11 @@ def make_handler(state: State):
                 doc = json.loads(body)
                 state.embeds = getattr(state, "embeds", []) + [doc]
                 vectors = [[float(len(text)), 0.5] for text in doc["input"]]
+                # Движок автора вправе ответить числами: тело ему уходит как есть.
+                numbers = getattr(state, "embed_numbers", False)
                 data = [{"object": "embedding", "index": i,
-                         "embedding": base64.b64encode(struct.pack("<2f", *v)).decode()}
+                         "embedding": v if numbers
+                         else base64.b64encode(struct.pack("<2f", *v)).decode()}
                         for i, v in reversed(list(enumerate(vectors)))]
                 return self._send(200, {"object": "list", "data": data,
                                         "usage": {"prompt_tokens": 3, "total_tokens": 3}})
@@ -876,6 +897,32 @@ def make_handler(state: State):
                     return self._error(409, "сначала задайте имя автора")
                 full = f"{state.handle}/{doc['name']}"
                 before = mine.get(full)
+                if doc.get("kind") == "document":
+                    # Рецепт-документ: движок проверяет его при сохранении;
+                    # отказ движка — версия не сохраняется (задание «рецепты и
+                    # языки», Д4).
+                    state.documents = getattr(state, "documents", []) + [doc]
+                    if (doc.get("document") or {}).get("bad"):
+                        return self._error(422, "движок отклонил рецепт: палитра пуста. "
+                                                "Версия не сохранена")
+                    version = (before["version"] + 1) if before else 1
+                    engine_target = bool(doc.get("engine"))
+                    mine[full] = {"ref": full, "name": doc["name"], "author": state.handle,
+                                  "kind": "document", "on": doc.get("model") or doc.get("engine"),
+                                  "base": doc.get("model"), "engine": doc.get("engine") or
+                                  "bob/painter", "target": "engine" if engine_target else "model",
+                                  "kinds": ["image", "embedding", "api"],
+                                  "files": {name: {"sha256": "a" * 64, "bytes": 3,
+                                                   "content_type": "text/plain"}
+                                            for name in doc.get("files") or {}},
+                                  "summary": doc.get("summary", ""), "visibility": "private",
+                                  "status": "draft", "mine": True, "models": [], "used_by": 0,
+                                  "version": version, "document": doc["document"],
+                                  "check": {"state": "passed", "text": ""}}
+                    mine[full]["call"] = call_of(mine[full], callable=True)
+                    return self._send(200, {**mine[full], "versions": [
+                        {"number": version, "status": "draft", "note": "", "created_at": 1,
+                         "check": mine[full]["check"]}]})
                 content = (doc.get("preset") if doc.get("kind") == "preset"
                            else doc.get("graph") if doc.get("kind") == "graph"
                            else doc.get("fields"))
@@ -914,6 +961,16 @@ def make_handler(state: State):
             item = mine.get(ref)
             if item is None:
                 return self._error(404, f"рецепта {ref} у вас нет")
+            if tail == "document":
+                return self._send(200, {"ref": ref, "version": item["version"],
+                                        **{k: item.get(k) for k in ("target", "kinds", "files",
+                                                                    "base", "engine")},
+                                        "document": item.get("document")})
+            if tail == "check":
+                state.rechecks = getattr(state, "rechecks", []) + [doc]
+                return self._send(200, {"ref": ref, "version": doc.get("version") or
+                                        item["version"], "state": "unchecked",
+                                        "text": "реплика не поднялась за 60 с"})
             if tail == "open":
                 item["status"] = "pending"
             elif tail == "close":
@@ -1091,6 +1148,18 @@ def start():
     server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, state
+
+
+def _environment(text: str) -> dict:
+    """Окружение версии из манифеста архива, как его отдаёт площадка."""
+    from loomafloat.ranks import parse_manifest
+
+    found = parse_manifest(text)["environment"]
+    if found["kind"] == "image":
+        return {k: found[k] for k in ("kind", "ref", "dockerfile", "port") if found.get(k)}
+    if found["kind"] == "python":
+        return {"kind": "python", "requirements": []}
+    return {"kind": found["kind"]}
 
 
 def archive_names(data: bytes):

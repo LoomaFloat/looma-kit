@@ -48,6 +48,7 @@ mp4 = looma.video("MiniMaxAI/MiniMax-H3", "A red fox in a snowy forest", quality
 | `embed(model, texts, *, input_type=None, dimensions=None, build="")` | векторы текстов по порядку; строка даёт список из одного вектора. `input_type`: `query` для поиска, `document` для индексации; префиксы моделей e5 и Qwen3 подставляет сервер. `dimensions` укорачивает вектор у моделей с Matryoshka |
 | `rerank(model, query, documents, *, top_n=None, build="")` | документы по убыванию оценки: список `{"index", "relevance_score"}`, где `index` указывает в `documents`; `top_n` оставляет столько лучших |
 | `video(model, prompt="", *, seconds=5, wait=False, **params)` | задание на видео; с `wait=True` дождаться готового ролика. Поля как у `POST /v1/videos`: `quality`, `size`, `seed`, `conditions` и другие |
+| модели на движках авторов | `chat`, `chat_stream`, `image`, `video`, `embed`, `rerank` зовут и модели на движках авторов, если язык есть в `kinds` движка. Какие языки у модели, пишет поле `kinds` в `/v1/models`. Свой API любой модели на движке автора: `run(…)`, раздел «Модель со своим API» ниже |
 | `run(model, path="/", *, method="POST", body=None, headers=None, wait=True, build="")` | вызов модели со своим API (движок автора, `автор/модель`): запрос уходит службе как есть, ответ `Answer` (`status`, `headers`, `content`, `text`, `json()`). `body`: байты, строка или объект (уйдёт JSON). С `wait=False` долгое вычисление: ответ `Job` |
 | `job(id)` | задание по номеру (`run_…`, `cmp_…`): `status`, `progress`, `refresh()`, `wait()`, `content()`, `save(путь)`, `cancel()`; выходы файлами (граф ComfyUI и другие службы с несколькими файлами): `outputs`, `output(номер)`, `save_outputs(папка)` |
 | `recipes.call(model, *, inputs=None, files=None, wait=True)` | черновик рецепта полей движка или графа ComfyUI заданием, `model` в виде `автор/рецепт@N` или `автор/рецепт@черновик`; ответ `Job` (`content()`, `outputs`, `save_outputs(папка)`). Черновик настройки зовут как модель: `chat("автор/рецепт@N", …)`. Раздел [Черновики](recipes.md#drafts) |
@@ -163,9 +164,10 @@ def handle(request):
 | Метод | Что делает |
 |---|---|
 | `recipes.view()` | `{"mine": […], "open": […], "handle"}`: рецепты человека (у каждого `ref`, `version`, `status`, `made_by` с `app` и `title`, если запись завёл сервис) и открытые рецепты авторов |
-| `recipes.add(name, *, base="", preset=None, engine="", fields=None, summary="")` | рецепт человека или его новая версия: настройка поверх модели (`base`, `preset` с `system`, `template`, `inputs`, `params`) или поля движка (`engine`, `fields`). Ответ с `ref`, `version` и `call` (имя, по которому рецепт зовут, публикация); то же имя даёт новую версию. Надбавку (`price`) ключ человека не задаёт: её назначает сам человек в кабинете |
+| `recipes.add(name, *, base="", preset=None, engine="", fields=None, document=None, files=None, weights=None, summary="")` | рецепт человека или его новая версия: настройка поверх модели (`base`, `preset` с `system`, `template`, `inputs`, `params`), поля движка (`engine`, `fields`) или документ для движка автора (`document` с целью `base` или `engine`, `files` как `{имя: путь, байты или {"sha256": …} файла прежней версии}`, `weights` списком `автор/веса@N`). Отказ проверки движком приходит `LoomaError` его словами. Ответ с `ref`, `version` и `call` (имя, по которому рецепт зовут, публикация); то же имя даёт новую версию. Надбавку (`price`) ключ человека не задаёт: её назначает сам человек в кабинете |
 | `recipes.update(ref, summary=…)` | описание рецепта |
 | `recipes.get(ref)`, `recipes.copy(ref, name="")` | рецепт с версиями; копия открытого рецепта у человека |
+| `recipes.document(ref)`, `recipes.check(ref)` | документ версии (`автор/рецепт@N`, `@черновик` или свежей) с файлами, весами и целью; проверить версию движком ещё раз, в ответе итог проверки (`state`: `passed`, `refused`, `unchecked`, `form`, и `text` словами движка) |
 | `recipes.create_model(ref, name)` | модель человека из его рецепта полей; она спит без вызовов. Настройку и граф моделью не делают: их зовут по имени |
 | `weights.add("владелец/репозиторий", summary=…)`, `weights.view()` | запись весов человека; другим авторам она закрыта, открыть её может он сам или сервис с правом `catalog.publish` |
 | `entries.create({"name", "repo"})` | модель человека: те же поля, что у `looma model add`; `min_replicas` больше 0 и цена закрыты |
@@ -185,8 +187,8 @@ def handle(request):
 
 ## Модель со своим API
 
-Модель на движке автора со своим API (`kinds: [api]`) сервис объявляет в `gpu` так же, как
-модели сети, и зовёт методом `run`. Площадка не разбирает ни запрос, ни ответ.
+Свой API есть у любой модели на движке автора, даже если движок говорит и на языках
+площадки. Сервис объявляет её в `gpu` так же, как модели сети, и зовёт методом `run`. Площадка не разбирает ни запрос, ни ответ.
 
 ```python
 answer = looma.run("anna/solver", "/primes?upto=1000000")
