@@ -1,21 +1,5 @@
-"""Куратор рецептов: учебный сервис входа через Looma с правами.
-
-    GET  /        страница: без согласия кнопка «Разрешить доступ», с ним форма рецепта
-    POST /save    форма → черновик рецепта в каталоге человека
-    GET  /health  жив ли процесс
-
-Сервис объявляет в looma.yaml право `catalog.draft` (раздел `account`). Когда
-человек разрешил сервису действовать в своём каталоге, шлюз площадки кладёт в
-каждый его запрос ключ человека: заголовок `X-Looma-Account-Key`, на десять
-минут. Сервис зовёт API площадки своим токеном вместе с этим ключом:
-`looma.for_person(ключ)`. Запись ложится в каталог человека с пометкой
-«сделано сервисом».
-
-Ключа нет — человек ещё не разрешил (или отозвал доступ в кабинете): ведём
-его на `/.looma/consent`. Этот адрес держит шлюз площадки, а не сервис. У себя
-(`looma dev`) шлюза нет и ключа тоже: проверяйте сервис на staging.
-"""
-
+"""Куратор методов. По согласию показывает модели и готовит файл нового сервиса."""
+import json
 import html
 import os
 import re
@@ -24,10 +8,8 @@ from urllib.parse import parse_qs
 
 from loomafloat import Looma, LoomaError, consent_url, person_of
 
-#: Модель каталога, поверх которой рецепт: она должна быть в каталоге площадки.
+#: Модель каталога, для метода: она должна быть в каталоге площадки.
 BASE = os.environ.get("CURATOR_BASE", "nvidia/Qwen3.8-Flash-Next-NVFP4")
-CONSOLE = os.environ.get("CURATOR_CONSOLE", "https://console.loomafloat.ru").rstrip("/")
-NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{1,62}$")
 looma = Looma()
 
 STYLE = """
@@ -49,43 +31,25 @@ STYLE = """
 def page(body: str) -> bytes:
     return (f'<!doctype html><html lang="ru"><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f"<title>Куратор рецептов · Looma Float</title><style>{STYLE}</style>"
-            f"<main><h1>Куратор рецептов</h1>{body}</main></html>").encode()
+            f"<title>Куратор методов · Looma Float</title><style>{STYLE}</style>"
+            f"<main><h1>Куратор методов</h1>{body}</main></html>").encode()
 
 
 def consent_block() -> str:
-    """Человек ещё не разрешил: объяснить и отправить за согласием."""
-    return ("<p>Сервис заводит рецепт в вашем каталоге Looma Float: настройку поверх "
-            "модели. Его можно звать по имени, а в кабинете автора задать цену и опубликовать.</p>"
-            '<div class="card"><p>Для этого нужно ваше разрешение. Сервис получит право '
-            "заводить черновики в вашем каталоге и ничего больше: денег, ключей и почты он "
-            "не касается. Отозвать доступ можно в кабинете, раздел «Доступы сервисов».</p>"
-            f'<a class="btn" href="{html.escape(consent_url("/"))}">Разрешить доступ</a></div>')
+    return ("<p>Куратор читает список ваших моделей. Ничего не публикует.</p>"
+            f'<a class="btn" href="{html.escape(consent_url("/"))}">Разрешить доступ</a>')
 
 
-def form_block(mine: list) -> str:
-    made = "".join(f"<li><code>{html.escape(r['ref'])}</code>, версия {r.get('version')}</li>"
-                   for r in mine) or "<li>пока ничего</li>"
-    return ('<form class="card" method="post" action="save">'
-            '<label for="name">Имя рецепта</label>'
-            '<input id="name" name="name" required pattern="[a-z0-9][a-z0-9._-]{1,62}" '
-            'placeholder="contracts">'
-            '<p class="muted">Латиница в нижнем регистре, цифры, точка, дефис.</p>'
-            '<label for="system">Чем модель занята</label>'
-            '<textarea id="system" name="system" required placeholder="Ты помогаешь юристу '
-            'проверять договоры поставки…"></textarea>'
-            '<label for="summary">Описание в одну строку</label>'
-            '<input id="summary" name="summary" maxlength="160">'
-            f'<p class="muted">Рецепт работает поверх модели <code>{html.escape(BASE)}</code>.</p>'
-            '<button class="btn" type="submit">Завести черновик</button></form>'
-            f'<div class="card"><b>Заведено здесь</b><ul>{made}</ul></div>')
+def form_block(mine):
+    refs = ", ".join(html.escape(r["label"]) for r in mine)
+    return (f"<p>Ваши модели · {refs or 'пусто'}</p>"
+            '<form method="post" action="save"><label>Имя сервиса<input name="name" required></label>'
+            '<label>Системный промпт<textarea name="system" required></textarea></label>'
+            '<button>Скачать looma.yaml</button></form>')
 
 
-def made_here(person: str) -> list:
-    """Рецепты человека, которые завёл этот сервис (пометка made_by)."""
-    view = looma.for_person(person).recipes.view()
-    me = os.environ.get("LOOMA_APP_ID", "")
-    return [r for r in view.get("mine") or [] if (r.get("made_by") or {}).get("app") == me]
+def made_here(person):
+    return looma.for_person(person).entries.list()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -123,40 +87,22 @@ class Handler(BaseHTTPRequestHandler):
         form = {k: v[-1] for k, v in parse_qs(self.rfile.read(length).decode()).items()}
         name = form.get("name", "").strip().lower()
         system = form.get("system", "").strip()
-        if not NAME.match(name) or not system:
-            return self._send(400, page('<div class="card bad">Нужны имя рецепта (латиница, '
-                                        'цифры, точка, дефис) и описание задачи.</div>'
-                                        '<a class="btn" href="/">Назад</a>'))
-        try:
-            # Рецепт с тем же именем получил бы новую версию: чужой (не этого
-            # сервиса) рецепт человека не трогаем.
-            taken = {r["name"]: r for r in looma.for_person(person).recipes.view().get("mine") or []}
-            if name in taken and (taken[name].get("made_by") or {}).get("app") != \
-                    os.environ.get("LOOMA_APP_ID", ""):
-                return self._send(409, page(
-                    f'<div class="card bad">Рецепт <code>{html.escape(taken[name]["ref"])}</code> '
-                    "у вас уже есть, его завели не здесь. Возьмите другое имя.</div>"
-                    '<a class="btn" href="/">Назад</a>'))
-            made = looma.for_person(person).recipes.add(
-                name, base=BASE, preset={"system": system[:4000]},
-                summary=form.get("summary", "").strip()[:160])
-        except LoomaError as exc:
-            if exc.kind == "consent_required":  # отозвали доступ, пока человек писал
-                return self._send(200, page(consent_block()))
-            # Остальное: имя занято чужой записью, нет основы, путь закрыт правами
-            # (`insufficient_rights`) — согласие тут не поможет, показать причину.
-            return self._send(400 if exc.status < 500 else 502, page(
-                f'<div class="card bad">Не получилось: {html.escape(exc.message)}</div>'
-                '<a class="btn" href="/">Назад</a>'))
-        ref = html.escape(made["ref"])
-        return self._send(200, page(
-            f'<div class="card ok">Рецепт <code>{ref}</code> заведён, версия '
-            f"{made.get('version')}. Зовите его по имени, как модель: из шага <code>gpu:</code> "
-            f"своего сервиса или командой <code>looma call {ref}</code>. Пока рецепт не "
-            "опубликован, его зовёте вы и ваши сервисы. В кабинете автора, раздел «Рецепты», "
-            "ему задают надбавку к цене модели и публикуют.</div>"
-            f'<a class="btn" href="{CONSOLE}/recipes/{ref}">Открыть в кабинете</a> '
-            '<a class="btn" href="/">Ещё рецепт</a>'))
+        if not re.fullmatch(r"[a-z][a-z0-9-]{1,39}", name) or not system:
+            return self._send(400, page("<p>Проверьте имя и промпт</p>"))
+        spec = {"name": name, "gpu": {"main": {"model": BASE}}, "methods": {"chat": {
+            "version": 1, "access": "private", "target": {"gpu": "main", "protocol": "text"},
+            "input": {"question": "string"}, "body": {"messages": [
+                {"role": "system", "content": system[:4000]},
+                {"role": "user", "content": {"$input": "question"}}]}}}}
+        # JSON является допустимым YAML и корректно экранирует пользовательский текст.
+        data = json.dumps(spec, ensure_ascii=False, indent=2).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/yaml")
+        self.send_header("Content-Disposition", 'attachment; filename="looma.yaml"')
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
 
     def log_message(self, *args):
         pass

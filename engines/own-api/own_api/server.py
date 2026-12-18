@@ -49,7 +49,7 @@ from urllib.parse import parse_qs, urlsplit
 
 MODEL_ID = os.environ.get("LOOMA_MODEL_ID", "own-api")
 OPTIONS = json.loads(os.environ.get("LOOMA_ENGINE_OPTIONS") or "{}")
-#: Предел поиска простых чисел: поле рецепта, его задаёт автор модели.
+#: Предел поиска простых чисел: параметр запуска, его задаёт автор модели.
 LIMIT = int(OPTIONS.get("limit") or 5_000_000)
 
 

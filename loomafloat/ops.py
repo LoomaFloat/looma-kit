@@ -23,7 +23,7 @@ from loomafloat.pack import (ENGINE_MANIFEST, MANIFEST, PackError, ignored,  # n
 TEMPLATES = Path(__file__).with_name("templates")
 #: Шаблоны в подсказках: `looma init --help`, MCP `looma_init`, отказ на чужое имя.
 #: `telegram-bot` скрыт (реестр скрытого, раздел 5): по имени работает, но не предлагается.
-SHOWN_TEMPLATES = ("hello", "assistant", "image-studio", "video-studio")
+SHOWN_TEMPLATES = ("hello", "method", "assistant", "image-studio", "video-studio")
 #: Шаблоны из примеров: код сервисов каталога лежит один раз, в `examples/<имя>`
 #: репозитория. Сборка колеса кладёт эти папки в `templates/` пакета (pyproject.toml),
 #: в клоне репозитория `looma init` берёт их прямо из `examples/`.
@@ -413,10 +413,10 @@ class EntryError(OpError):
 
 def entry_form(entry: dict) -> str:
     """Вид модели: свои веса, модель с адаптером или движок автора."""
-    recipe = entry.get("recipe") or {}
-    if "/" in str(recipe.get("engine") or ""):
+    launch_spec = entry.get("launch_spec") or {}
+    if "/" in str(launch_spec.get("engine") or ""):
         return "движок"                 # запись на движке автора
-    return "адаптер" if recipe.get("adapter") else "веса"
+    return "адаптер" if launch_spec.get("adapter") else "веса"
 
 
 def entry_publication(entry: dict) -> str:
@@ -439,22 +439,22 @@ def entry_price(entry: dict) -> str:
 
 def entry_row(entry: dict) -> dict:
     """Запись коротко — для списка и для ИИ-агента."""
-    recipe = entry.get("recipe") or {}
+    launch_spec = entry.get("launch_spec") or {}
     row = {"id": entry["id"], "name": entry["label"], "form": entry_form(entry),
            "kind": (entry.get("passport") or {}).get("kind") or "text",
            "status": entry.get("status"), "publication": entry_publication(entry),
            "price": entry.get("price") or {}, "summary": entry.get("summary") or "",
-           "repo": recipe.get("repo")}
-    engine = str(recipe.get("engine") or "")
+           "repo": launch_spec.get("repo")}
+    engine = str(launch_spec.get("engine") or "")
     if "/" in engine:
         row["engine"] = engine
-        row["engine_version"] = recipe.get("engine_version")
+        row["engine_version"] = launch_spec.get("engine_version")
     row["replicas"] = {"min": entry.get("min_replicas"), "max": entry.get("max_replicas"),
                        "running": len(entry.get("replicas") or [])}
     # Модель работает только на узлах своего владельца.
     row["own_nodes"] = list((entry.get("passport") or {}).get("contours") or []) == ["own"]
-    if recipe.get("own_node"):
-        row["node"] = recipe["own_node"]
+    if launch_spec.get("own_node"):
+        row["node"] = launch_spec["own_node"]
     if topology_text(entry.get("topology")):
         # Движок с топологией: реплика из нескольких рангов, встаёт целиком.
         row["topology"] = entry["topology"]
@@ -469,8 +469,6 @@ def entry_row(entry: dict) -> dict:
     # Шаг 4: имя по адресу весов, прежние имена и модель площадки на чужих весах.
     if entry.get("name") and entry["name"] != entry["label"]:
         row["name"] = entry["name"]
-    if entry.get("aliases"):
-        row["aliases"] = list(entry["aliases"])
     if entry.get("owner") == "platform":
         row["owner"] = "platform"
     return row
@@ -495,62 +493,31 @@ def price_of(pairs) -> dict:
     return price
 
 
-def recipe_of(pairs) -> dict:
-    """`stages=2 dtype=bfloat16` → поля рецепта движка. Числа и да/нет читаются
+def options_of(pairs) -> dict:
+    """`stages=2 dtype=bfloat16` → параметры запуска движка. Числа и да/нет читаются
     по виду, остальное идёт строкой."""
-    recipe = {}
+    launch_spec = {}
     for pair in pairs or []:
         key, sep, value = str(pair).partition("=")
         if not sep or not key.strip():
             raise EntryError(f"{pair!r}: параметр движка задаётся как имя=значение")
         value = value.strip()
-        recipe[key.strip()] = (True if value.lower() == "true" else False
+        launch_spec[key.strip()] = (True if value.lower() == "true" else False
                                if value.lower() == "false" else int(value)
                                if re.fullmatch(r"-?\d+", value) else value)
-    return recipe
+    return launch_spec
 
 
-def read_preset(path: Path) -> dict:
-    """Настройка из файла JSON: `system`, `template`, `inputs`, `params` у
-    текстовой модели; `prompt`, `inputs`, `params` у изображений и видео."""
-    try:
-        preset = json.loads(Path(path).read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise EntryError(f"файл настройки {path} не прочитать: {exc.strerror or exc}") from None
-    except ValueError as exc:
-        raise EntryError(f"файл настройки {path} не JSON: {exc}") from None
-    if not isinstance(preset, dict):
-        raise EntryError(f"файл настройки {path}: нужен JSON-объект")
-    return preset
-
-
-def entry_payload(*, name: str, repo: str = "", engine: str = "", recipe: Optional[dict] = None,
+def entry_payload(*, name: str, repo: str = "", engine: str = "", launch_spec: Optional[dict] = None,
                   base: str = "", adapter: str = "", summary: str = "", always: bool = False,
-                  own: bool = False, node: str = "", weights: str = "",
-                  from_recipe: str = "") -> dict:
+                  own: bool = False, node: str = "", weights: str = "") -> dict:
     """Тело запроса на новую запись. Одно из: свои веса (`repo` или запись весов
     `weights`: `автор/веса[@версия]`), движок автора (`engine`), модель каталога с
-    адаптером (`base` и `adapter`), модель из своего рецепта полей (`from_recipe`).
-    Настройка поверх модели и граф ComfyUI это рецепты (`looma recipe add`)."""
-    plain = bool(repo or weights) and not (base or from_recipe or own or node or "/" in engine)
+    адаптером (`base` и `adapter`).
+    Параметры и графы задаёт метод сервиса."""
+    plain = bool(repo or weights) and not (base or own or node or "/" in engine)
     if not name and not plain:
         raise EntryError("как назвать модель? Имя: латиница, цифры, точка, дефис")
-    if from_recipe:
-        # Модель из своего рецепта полей: движок и поля из него.
-        if base or adapter:
-            raise EntryError("--recipe несёт движок и поля: --base и --adapter с ним не нужны")
-        payload = {"name": name, "recipe": from_recipe, **({"summary": summary} if summary else {}),
-                   **(recipe or {}), **({"repo": repo} if repo else {}),
-                   **({"weights": weights} if weights else {})}
-        if engine:
-            payload["engine"] = engine
-        if always or own or node:
-            payload.update(min_replicas=1 if always else 0, max_replicas=1)
-            if own:
-                payload["contours"] = ["own"]
-            if node:
-                payload["own_node"] = node
-        return payload
     if weights and (repo or base):
         raise EntryError("--weights называет запись весов, а в ней уже есть репозиторий: "
                          "--repo и --base с ним не нужны")
@@ -560,8 +527,7 @@ def entry_payload(*, name: str, repo: str = "", engine: str = "", recipe: Option
     if sum(chosen) != 1 or (base and repo):
         raise EntryError("что добавить? --repo владелец/модель или --weights запись (веса "
                          "HuggingFace), --base модель --adapter адаптер или --engine "
-                         "автор/движок. Настройка поверх модели и граф ComfyUI это рецепты: "
-                         "`looma recipe add`")
+                         "автор/движок. Для сохранения графа есть `looma comfy editor`")
     payload = {"name": name}
     if summary:
         payload["summary"] = summary
@@ -574,7 +540,7 @@ def entry_payload(*, name: str, repo: str = "", engine: str = "", recipe: Option
         payload["own_node"] = node            # и только на этот свой узел
     if base:
         return {**payload, "base": base, "adapter": adapter}
-    return {**payload, **(recipe or {}), **({"repo": repo} if repo else {}),
+    return {**payload, **(launch_spec or {}), **({"repo": repo} if repo else {}),
             **({"weights": weights} if weights else {}),
             **({"engine": engine} if engine else {})}
 
@@ -609,7 +575,7 @@ def read_graph(path) -> dict:
 
 
 def read_comfy(path) -> dict:
-    """Описание вызова рецепта-графа (`*.comfy.yaml`) и граф, на который оно
+    """Описание вызова графа (`*.comfy.yaml`) и граф, на который оно
     ссылается: `{"engine": "comfyui", "description": текст, "graph": граф}`.
     Описание разбирает площадка; здесь из него берётся только путь к графу."""
     path = Path(path)
@@ -636,14 +602,14 @@ def _flow(value) -> str:
 
 
 def comfy_yaml(report: dict, graph_file: str) -> str:
-    """Описание вызова рецепта-графа из разбора графа (`looma comfy inspect --write`)."""
+    """Описание вызова графа из разбора графа (`looma comfy inspect --write`)."""
     draft = report.get("draft") or {}
-    lines = ["# Описание вызова рецепта-графа ComfyUI для Looma Float (looma comfy inspect).",
+    lines = ["# Описание вызова графа ComfyUI для Looma Float (looma comfy inspect).",
              "# Проверьте выход и входы. Файлы из ваших записей весов и общего списка уже",
              "# названы записью (entry). У весов с пустым repo назовите открытый репозиторий",
              "# HuggingFace и файл в safetensors: такой файл станет вашей записью весов.",
-             "# Попробовать: looma recipe try <имя> --from <этот файл>",
-             "# Сохранить рецептом: looma recipe add <имя> --from <этот файл>",
+             "# Проверить: looma model check --from <этот файл>",
+             "# Сохранить методом: looma comfy editor",
              f"graph: {_flow(graph_file)}"]
     if draft.get("extensions"):
         lines.append("# наборы узлов площадки, которыми граф пользуется")
@@ -744,17 +710,15 @@ DRAFT_ID = re.compile(r"^cmp_[0-9a-f]{8,64}$")
 
 
 def graph_source(looma, ref: str, write: str = "") -> Tuple[dict, Optional[Path]]:
-    """Граф для разбора: файл, номер вызова черновика (`cmp_…`) или рецепт-граф
-    (`автор/рецепт[@версия]`); у вызова и рецепта граф берётся с площадки. С
+    """Граф для разбора из файла или пробного запуска редактора. С
     `write` граф ложится файлом рядом с черновиком описания (`cmp_….json`):
     описание ссылается на него. Ответ: граф и путь к файлу графа (у вызова без
     `write` — None)."""
-    from_recipe = bool(RECIPE_REF.match(ref or "")) and not Path(ref).exists()
-    if (DRAFT_ID.match(ref or "") or from_recipe) and not Path(ref).exists():
-        graph = looma.recipes.graph(ref)["graph"] if from_recipe else looma.comfy.job_graph(ref)
+    if DRAFT_ID.match(ref or "") and not Path(ref).exists():
+        graph = looma.comfy.job_graph(ref)
         if not write:
             return graph, None
-        stem = ref.replace("/", "-").replace("@", "-v") if from_recipe else ref
+        stem = ref
         target = Path(write).resolve().parent / f"{stem}.json"
         text = json.dumps(graph, ensure_ascii=False, indent=1) + "\n"
         if target.exists() and target.read_text(encoding="utf-8") != text:
@@ -779,38 +743,17 @@ def weight_ref(looma, ref: str) -> str:
 
 
 WEIGHT_VISIBILITY = {"private": "видите только вы", "public": "открыта авторам"}
-RECIPE_KINDS = {"preset": "настройка", "fields": "поля движка автора",
-                "graph": "граф ComfyUI", "document": "документ"}
-#: Итог проверки рецепта-документа движком (Д4 задания «рецепты и языки»).
-CHECK_STATES = {"passed": "движок проверил", "refused": "движок отклонил",
-                "unchecked": "не проверена", "form": "проверена только форма документа"}
 #: Языки вызова модели словами и чем звать (`looma call`).
 LANGUAGES = {"text": "чат (текст)", "image": "изображения (--image)",
              "video": "видео (--video)", "embedding": "эмбеддинги (--embed)",
              "rerank": "rerank (--rerank с --doc)", "api": "свой API (--path)"}
-#: Рецепт по имени (`автор/рецепт[@версия]`), а не файл: граф берётся с площадки.
-RECIPE_REF = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}/[A-Za-z0-9][A-Za-z0-9._-]{1,62}(@\d+)?$")
-RECIPE_STATES = {"draft": "сохранена", "pending": "на проверке", "approved": "одобрена",
-                 "rejected": "отклонена"}
-
-
-def version_state(item: dict) -> str:
-    """Состояние версии рецепта по таблице справки: проба, сохранённая, на
-    проверке, одобренная (отклонённая)."""
-    status = item.get("status")
-    if status == "draft" and item.get("saved") is False:
-        return "проба"
-    return RECIPE_STATES.get(status, status or "")
-
-
 def attached_lines(made: dict, model: str, build: str) -> list:
     """Что сказать после `looma build attach` к общей модели: присоединена или
     уже была (ревью второго круга, п. 30)."""
     ref = made.get("build") or build
     if made.get("already"):
         return [f"сборка {ref} уже присоединена к модели {model}: вторая не нужна"]
-    return [f"сборка {ref} присоединена к модели {model}: обычные вызовы идут и на неё, "
-            "реплика поднимется по спросу",
+    return [f"сборка {ref} присоединена к модели {model}",
             f"вызов на ней: `looma call {model} --build {ref}`"]
 
 
@@ -829,6 +772,8 @@ def out_path(out: str, job_id: str, data: bytes, content_type: str = ""):
     from pathlib import Path
 
     target = Path(out)
+    if str(out).endswith(("/", os.sep)):
+        target.mkdir(parents=True, exist_ok=True)
     if not target.is_dir():
         return target
     known = SUFFIXES.get(str(content_type or "").split(";")[0].strip().lower())
@@ -856,7 +801,7 @@ def out_path(out: str, job_id: str, data: bytes, content_type: str = ""):
 
 
 def kind_of(looma, model: str) -> str:
-    """Род модели или рецепта из каталога: chat, image, video, api; пусто —
+    """Род модели из каталога: chat, image, video, api; пусто —
     не нашли (тогда чат, как раньше)."""
     try:
         found = looma.models(model)
@@ -867,7 +812,7 @@ def kind_of(looma, model: str) -> str:
 
 
 def kinds_of(looma, model: str) -> list:
-    """Языки модели или рецепта из каталога (`kinds` в /v1/models); у прежнего
+    """Языки модели из каталога (`kinds` в /v1/models); у прежнего
     сервера — один её род."""
     try:
         found = looma.models(model)
@@ -896,57 +841,6 @@ def kinds_text(kinds) -> str:
     return ", ".join(LANGUAGES.get(k, k) for k in kinds or ())
 
 
-def check_text(check: Optional[dict]) -> str:
-    """Итог проверки версии рецепта-документа движком словами."""
-    if not check:
-        return ""
-    state = CHECK_STATES.get(check.get("state"), check.get("state") or "")
-    text = str(check.get("text") or "").strip()
-    return state + (f": {text}" if text else "")
-
-
-def read_document(path: str):
-    """Документ рецепта из файла JSON (`looma recipe add --document`)."""
-    target = Path(path).expanduser()
-    if not target.is_file():
-        raise OpError(f"{path}: файла документа нет")
-    try:
-        return json.loads(target.read_text(encoding="utf-8"))
-    except ValueError as exc:
-        raise OpError(f"{path}: не JSON ({exc}). Документ рецепта — JSON, который "
-                      "понимает движок") from None
-
-
-def document_files(pairs) -> dict:
-    """`имя=путь` → файлы рецепта-документа: имя для движка → путь;
-    `имя=sha256:…` — файл прежней версии без загрузки заново."""
-    out = {}
-    for pair in pairs or []:
-        name, sep, value = str(pair).partition("=")
-        if not sep or not name or not value:
-            raise OpError(f"--file {pair}: имя=путь к файлу")
-        if value.startswith("sha256:"):
-            out[name] = {"sha256": value.removeprefix("sha256:")}
-            continue
-        if not Path(value).expanduser().is_file():
-            raise OpError(f"--file {pair}: файла {value} нет")
-        out[name] = value
-    return out
-
-
-def recipe_ref(looma, ref: str) -> str:
-    """Полное имя рецепта: `автор/рецепт`; без автора — свой."""
-    ref = str(ref or "").strip().strip("/")
-    if not ref:
-        raise OpError("какой рецепт? автор/рецепт или имя своего рецепта")
-    if "/" in ref.partition("@")[0]:
-        return ref
-    handle = (looma.recipes.view() or {}).get("handle") or ""
-    if not handle:
-        raise OpError(f"{ref}: назовите рецепт полностью, автор/рецепт (имя автора не задано)")
-    return f"{handle}/{ref}"
-
-
 def upload_files(looma, pairs) -> dict:
     """`имя=путь` → файлы в хранилище площадки: имя для движка → номер файла."""
     out = {}
@@ -960,46 +854,6 @@ def upload_files(looma, pairs) -> dict:
     return out
 
 
-def recipe_where(item: dict) -> str:
-    """Открыт ли рецепт другим авторам (содержимое видят и копируют)."""
-    if item.get("visibility") == "public":
-        return "открыт авторам"
-    if item.get("status") == "pending":
-        return "ждёт открытия авторам"
-    if item.get("status") == "rejected":
-        return f"авторам не открыт: {item.get('note')}"
-    return "содержимое видите только вы"
-
-
-def recipe_call(item: dict) -> str:
-    """Кто зовёт рецепт по имени: публикация и её проверка."""
-    call = item.get("call") or {}
-    if not call.get("callable"):
-        return "зовут модель из рецепта"
-    if call.get("public"):
-        if call.get("review") == "pending":
-            return (f"опубликован, версия {call.get('pending_version')} на проверке, отвечает "
-                    f"{call.get('live_version')}")
-        return "опубликован: зовут все"
-    if call.get("review") == "pending":
-        return "на проверке перед публикацией"
-    if call.get("review") == "rejected":
-        return f"не опубликован: {call.get('review_note')}"
-    return "зовёте только вы"
-
-
-def surcharge_text(call: dict) -> str:
-    """Надбавка рецепта словами; у графа ComfyUI своя цена за вызов."""
-    price = (call or {}).get("price") or {}
-    if list((call or {}).get("units") or []) == ["price_call"]:
-        value = price.get("price_call") or 0
-        return f"цена за вызов {value / 100:g} ₽" if value else "бесплатно"
-    parts = [f"{UNIT_WORDS.get(unit, unit)} {value / 100:g} ₽" for unit, value in price.items()
-             if value]
-    return "надбавка " + ", ".join(parts) if parts else "без надбавки"
-
-
-# ------------------------------------------------------------- сборки
 def build_surcharge(surcharge: dict) -> str:
     """Надбавка автора сборки за закрепление словами."""
     parts = [f"{UNIT_WORDS.get(unit, unit)} {value / 100:g} ₽"
@@ -1128,7 +982,7 @@ def made_text(item: dict) -> str:
 
 
 #: Права сервиса в каталоге человека коротко (`looma access`).
-RIGHTS_SHORT = {"catalog.draft": "рецепты, веса и модели в каталоге, вызовы черновиков",
+RIGHTS_SHORT = {"catalog.draft": "веса и модели в каталоге, вызовы черновиков",
                 "catalog.publish": "публикация записей"}
 
 
@@ -1147,36 +1001,6 @@ def access_lines(rows: list) -> list:
                      f"{rights}; разрешено {time.strftime('%d.%m.%Y', time.localtime(row['granted_at']))}"
                      f", последний раз {used}")
     lines.append("отозвать: `looma access revoke <номер>`; действует со следующего запроса")
-    return lines
-
-
-def recipe_lines(doc: dict) -> list:
-    """Рецепты строками (`looma recipe`)."""
-    mine, opened = doc.get("mine") or [], doc.get("open") or []
-    lines = [f"свои рецепты: {len(mine)}"]
-    if not mine:
-        lines.append("  пока нет: `looma recipe add <имя> --base <модель> --preset файл.json`, "
-                     "граф ComfyUI `looma recipe add <имя> --from граф.comfy.yaml`, "
-                     "или копия открытого рецепта: `looma recipe copy автор/рецепт`")
-    for item in mine:
-        based = f", основано на {item['based_on']['ref']}" if item.get("based_on") else ""
-        callable_ = (item.get("call") or {}).get("callable")
-        models = "" if callable_ else "  " + (", ".join(item.get("models") or []) or "моделей нет")
-        live = (item.get("call") or {}).get("live_version")
-        answer = f"по имени отвечает {live}, свежая {item.get('version')} " \
-            f"({version_state(item)})" if callable_ and live and live != item.get("version") \
-            else f"версия {item.get('version')} ({version_state(item)})"
-        lines.append(f"  {item['ref']}  {RECIPE_KINDS.get(item.get('kind'), item.get('kind'))} "
-                     f"на {item.get('on')}  {answer}  {recipe_call(item)}; "
-                     f"{recipe_where(item)}{based}{made_text(item)}{models}"
-                     + (f"  «{item['summary']}»" if item.get("summary") else ""))
-    lines.append("открытые рецепты авторов: " + (str(len(opened)) if opened else "пока нет"))
-    for item in opened:
-        lines.append(f"  {item['ref']}  {RECIPE_KINDS.get(item.get('kind'), item.get('kind'))} "
-                     f"на {item.get('on')}  моделей {item.get('used_by') or 0}"
-                     + (f"  {item['summary']}" if item.get("summary") else ""))
-    if opened:
-        lines.append("чужой рецепт: `looma recipe copy автор/рецепт`, копию зовут по вашему имени")
     return lines
 
 
@@ -1357,7 +1181,7 @@ def layer_lines(layer: dict) -> list:
 
 def model_price_text(model: dict) -> str:
     """Цена модели каталога строкой: за 1M токенов, изображение, секунду видео
-    или вызов (рецепт-граф)."""
+    или вызов (граф)."""
     parts = []
     if model.get("price_in") is not None or model.get("price_out") is not None:
         parts.append(f"вход {rubles(model.get('price_in') or 0)}, выход "
@@ -1446,7 +1270,7 @@ def job_lines(doc: dict) -> list:
         out.append(f"  на сборке {detail['engine']}"
                    + (f", версия {detail['engine_version']}" if detail.get("engine_version")
                       else "")
-                   + (f", рецепт {detail['recipe_ref']}" if detail.get("recipe_ref") else ""))
+                   )
     if detail.get("graph"):
         out.append(f"  граф: {detail['graph']}")
     if detail.get("extensions"):
@@ -1465,7 +1289,12 @@ def job_lines(doc: dict) -> list:
     if error:
         out.append(f"  ошибка: {error.get('message') if isinstance(error, dict) else error}")
     result = doc.get("result") or {}
-    if doc.get("type") in ("image", "video"):
+    if doc.get("type") == "method":
+        if doc.get("http_status") is not None:
+            out.append(f"  ответ метода: HTTP {doc['http_status']}")
+        if doc.get("has_result"):
+            out.append(f"  получить ответ: looma job {doc['id']} --out result.bin")
+    elif doc.get("type") in ("image", "video"):
         # Задание изображения или видео: файл готов, размер в описании
         # задания (ревью второго круга, п. 34).
         if result:
@@ -1699,17 +1528,6 @@ def find_layer(looma: Looma, name: str) -> dict:
 def find_entry(looma: Looma, name: str) -> dict:
     entry = looma.entries.find(name)
     if entry is None:
-        # Настройка, заведённая моделью до перехода, теперь рецепт с тем же
-        # именем: цена, публикация и удаление у него.
-        try:
-            recipe = looma.recipes.get(name) if "/" in str(name) else None
-        except LoomaError:
-            recipe = None
-        if recipe and recipe.get("mine"):
-            ref = recipe.get("ref") or name
-            raise EntryError(f"{ref} теперь рецепт, а не модель: цена `looma recipe set {ref} "
-                             f"--price …`, публикация `looma recipe publish {ref}`, убрать "
-                             f"`looma recipe rm {ref}`")
         raise EntryError(f"модели {name!r} у вас нет: `looma model list` покажет свои")
     return entry
 
@@ -1721,7 +1539,7 @@ def add_entry(looma: Looma, payload: dict, handle: str = "") -> dict:
         raise EntryError(f"имя автора уже задано: {known}. Оно не меняется")
     # Модель на весах HuggingFace зовётся адресом весов: имя автора ей не нужно.
     plain = bool(payload.get("repo") or payload.get("weights")) and not any(
-        payload.get(k) for k in ("base", "graph", "recipe", "contours", "own_node")) \
+        payload.get(k) for k in ("base", "graph", "launch_spec", "contours", "own_node")) \
         and "/" not in str(payload.get("engine") or "")
     if not known:
         if handle:
@@ -1784,6 +1602,74 @@ def listing_state(doc: dict) -> dict:
     return out
 
 
+def method_routes(app: dict, environment: str) -> list:
+    """Входы активного релиза для автора. Данные и шаблон тела остаются в манифесте."""
+    number = app.get(f"{environment}_release")
+    if not number or not app.get("slug"):
+        return []
+    release = next((r for r in app.get("releases", []) if r["number"] == number), None)
+    if not release or release.get("status") != "ready":
+        return []
+    methods = (release.get("manifest") or {}).get("methods") or {}
+    suffix = "?environment=staging" if environment == "staging" else ""
+    return [{"name": name, "version": spec["version"], "access": spec.get("access", "private"),
+             "path": f"/v1/methods/{app['slug']}/{name}/{spec['version']}{suffix}",
+             "input": spec.get("input", {}) if "body" in spec else None,
+             "protocols": spec.get("protocols", []),
+             **({"output": {key: value["type"] for key, value in spec["output"].items()}}
+                if spec.get("output") else {}),
+             "mode": spec["target"].get("mode", "sync")}
+            for name, spec in methods.items()]
+
+
+def _private_models(looma, manifest, app, say):
+    steps = {k: v for k, v in manifest.get("gpu", {}).items() if "private" in v}
+    if not steps:
+        return {}
+    mine = looma.entries.mine()
+    rows = {r["label"]: r for r in mine["services"]}
+    previous = {}
+    if app:
+        for release in looma.apps.get(app)["releases"]:
+            old = release.get("manifest") or {}
+            for key, target in old.get("gpu", {}).items():
+                if "private" in target:
+                    previous[target["model"]] = old["model_bindings"][key]
+    result = {}
+    for step, spec in steps.items():
+        name, wanted = spec["model"], spec["private"]
+        row = rows.get(name)
+        if row is None:
+            if "id" in wanted or name in previous:
+                raise OpError(f"{name}: нет прежней приватной модели проекта")
+            handle, _, short = name.partition("/")
+            if not short or handle != mine.get("handle"):
+                raise OpError(f"{name}: модель можно создать только в своём пространстве имён")
+            payload = {**wanted.get("options", {}), "name": short, "engine": wanted["engine"],
+                       "engine_version": wanted["engine_version"], "min_replicas": 0}
+            try:
+                row = looma.entries.create(payload)
+            except LoomaError as exc:
+                if exc.status != 409:
+                    raise
+                row = looma.entries.find(name)
+                if row is None:
+                    raise
+            rows[name] = row
+        if (row["label"] != name or row.get("platform") or row.get("visibility") != "private"
+                or row.get("model_of") or previous.get(name, row["id"]) != row["id"]
+                or wanted.get("id", row["id"]) != row["id"]):
+            raise OpError(f"{name}: ID или область доступа приватной модели изменились")
+        if "engine" in wanted:
+            expected = {**wanted.get("options", {}), "engine": wanted["engine"],
+                        "engine_version": wanted["engine_version"]}
+            if any(k not in row["launch_spec"] or row["launch_spec"][k] != v for k, v in expected.items()):
+                raise OpError(f"{name}: версия движка или параметры модели изменились")
+        result[step] = row["id"]
+        say(f"gpu.{step} → {name} (ID {row['id']})")
+    return result
+
+
 def deploy(looma: Looma, root: Path, *, app: Optional[str] = None, promote: bool = False,
            wait: bool = True, on_progress: Optional[Callable[[str], None]] = None) -> dict:
     """Упаковать, собрать релиз, дождаться; не собрался — хвост лога релиза."""
@@ -1812,31 +1698,39 @@ def deploy(looma: Looma, root: Path, *, app: Optional[str] = None, promote: bool
     archive, files, skipped = pack(root)
     say(f"{name}: {len(files)} файлов, {len(archive) / 1024:.0f} КБ")
     created = False
-    if looma.apps.find(name) is None:
+    existing = looma.apps.find(name)
+    private = _private_models(looma, (checked or {}).get("manifest") or {}, name if existing else None, say)
+    if existing is None:
         looma.apps.create(name)
         created = True
         say(f"заведён сервис {name}")
     release = looma.apps.release(name, archive)
     number = release["number"]
-    result = {"app": name, "release": number, "created": created, "files": len(files),
+    result = {**({"private_models": private} if private else {}), "app": name, "release": number, "created": created, "files": len(files),
               "skipped_links": skipped, "vendored_sdk": vendored, "warnings": warnings,
-              "status": "building", "directory": str(root)}
+              "status": release.get("status", "building"), "directory": str(root)}
     if not wait:
         return result
-    say(f"релиз {number} собирается…")
     started = time.monotonic()
-    info = looma.apps.wait_release(name, number,
-                                   on_poll=lambda _i: say(f"релиз {number} ещё собирается"))
+    if result["status"] == "ready":
+        info = release
+    else:
+        say(f"релиз {number} собирается…")
+        info = looma.apps.wait_release(name, number,
+                                       on_poll=lambda _i: say(f"релиз {number} ещё собирается"))
     result.update(status=info["status"], build_seconds=round(time.monotonic() - started))
     if info["status"] != "ready":
         result["error"] = info.get("error") or ""
         result["log_tail"] = "\n".join(looma.apps.release_log(name, number).splitlines()[-40:])
         return result
-    urls = looma.apps.get(name).get("urls") or {}
-    result["staging_url"] = urls.get("staging", "")
+    current = looma.apps.get(name)
+    result["staging_url"] = (current.get("urls") or {}).get("staging", "")
+    if current.get("staging_release") == number:
+        result["staging_methods"] = method_routes(current, "staging")
     if promote:
-        looma.apps.promote(name, number)
-        result["prod_url"] = urls.get("prod", "")
+        promoted = looma.apps.promote(name, number)
+        result["prod_url"] = (promoted.get("urls") or {}).get("prod", "")
+        result["prod_methods"] = method_routes(promoted, "prod")
         result["promoted"] = True
     return result
 

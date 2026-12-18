@@ -112,7 +112,7 @@ def test_comfyui_graph_is_computation_on_the_card(tmp_path):
     }))
     # Веб, который шлёт граф в ComfyUI: не просто сервис, граф считает карта.
     assert studio["ids"]["comfyui"] == "change" and studio["shape"]["code"] == "both"
-    assert "рецептом на модели comfyui" in studio["shape"]["text"]
+    assert "методом сервиса на модели comfyui" in studio["shape"]["text"]
     where = next(f["where"] for f in studio["findings"] if f["id"] == "comfyui")
     assert where[0] == "workflow_api.json:1" and any(w.startswith("app.py:") for w in where)
     detail = next(f["detail"] for f in studio["findings"] if f["id"] == "comfyui")

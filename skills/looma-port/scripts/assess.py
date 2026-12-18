@@ -376,9 +376,9 @@ RULES: List[Rule] = [
              "coqui-tts", "bark", "nemo-toolkit", "vosk", "silero", "pyannote-audio",
              "pyannote")),
     Rule("comfyui", "change", "Граф ComfyUI или его сервер",
-         "Граф становится рецептом на модели площадки `comfyui` без своего кода и своих "
+         "Граф становится методом сервиса на модели площадки `comfyui` без своего кода и своих "
          "реплик, его зовут по имени: `looma comfy inspect граф.json --write имя.comfy.yaml`, "
-         "затем `looma recipe add имя --from имя.comfy.yaml`. Наборы узлов (custom nodes) "
+         "затем `looma comfy editor`. Наборы узлов (custom nodes) "
          "подключаются расширениями движка: одобренные видны в `looma comfy sets`, свой "
          "набор подают на ревью; если набор ревью не пройдёт: модель каталога, свои веса на "
          "`diffusion` или свой движок с ComfyUI внутри. Граф в формате редактора не "
@@ -694,13 +694,13 @@ def check_compose(project: Project) -> List[Finding]:
                            "с разным кодом можно свести в один образ с разными командами или "
                            "разнести по отдельным сервисам Looma Float, которые ходят друг к "
                            "другу по HTTPS.",
-                           "references/recipes-docker.md", built[:WHERE_MAX]))
+                           "references/port-docker.md", built[:WHERE_MAX]))
     proxies = _image_hits(project, ("nginx", "traefik", "caddy", "haproxy", "certbot"))
     if proxies:
         out.append(Finding("reverse-proxy", "note", "Свой обратный прокси или TLS",
                            "Не нужен: домен, сертификат и маршрутизацию даёт шлюз площадки. "
                            "Если nginx отдаёт статику, её будет отдавать сам сервис.",
-                           "references/recipes-docker.md", proxies[:WHERE_MAX]))
+                           "references/port-docker.md", proxies[:WHERE_MAX]))
     return out
 
 
@@ -805,7 +805,7 @@ def check_stack(project: Project, info: dict) -> List[Finding]:
         out.append(Finding("needs-dockerfile", "change", f"Язык {', '.join(others)} без Dockerfile",
                            "Сама площадка собирает Python и Node.js. Остальное — по своему "
                            "Dockerfile (`runtime: { kind: docker }`).",
-                           "references/recipes-docker.md"))
+                           "references/port-docker.md"))
     if info["kind"] == "unknown":
         out.append(Finding("no-stack", "change", "Не видно, на чём проект",
                            "Нет зависимостей Python, package.json и Dockerfile. Нужно понять "
@@ -898,11 +898,11 @@ def shape_of(project: Project, info: dict, findings: List[Finding]) -> dict:
     comfy = "comfyui" in ids and not (ids & (GPU_FINDINGS - {"comfyui"}))
     if web and gpu and comfy:
         code, text = "both", ("Веб-сервис и граф ComfyUI: веб становится сервисом (looma.yaml), "
-                              "граф рецептом на модели comfyui, если его узлы из ядра и "
+                              "граф методом сервиса на модели comfyui, если его узлы из ядра и "
                               "наборов площадки (looma comfy inspect); иначе набор узлов на "
                               "ревью, модель каталога и только потом свой движок")
     elif gpu and comfy:
-        code, text = "engine", ("Граф ComfyUI: рецепт на модели comfyui, если его узлы из "
+        code, text = "engine", ("Граф ComfyUI: метод на модели comfyui, если его узлы из "
                                 "ядра и наборов площадки (looma comfy inspect); иначе набор "
                                 "узлов на ревью, модель каталога и только потом свой движок")
     elif web and gpu:

@@ -1,10 +1,9 @@
-"""Образцы движков на языках площадки и с рецептом-документом: договор HTTP
+"""Образцы движков на языках площадки и с JSON-файлом релиза: договор HTTP
 без видеокарты, весов и ffmpeg."""
 
 from __future__ import annotations
 
 import base64
-import hashlib
 import importlib.util
 import json
 import struct
@@ -12,7 +11,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -187,106 +186,14 @@ def test_frames_video_answers_with_a_file(served, tmp_path):
     assert _call(engine, "POST", "/v1/videos", {"prompt": ""})[0] == 400
 
 
-# --------------------------------------------------------- рецепт-документ
-class _Blobs(BaseHTTPRequestHandler):
-    """Хранилище площадки для теста: отдаёт байты по пути."""
-    blobs: dict = {}
-
-    def log_message(self, *_args):
-        pass
-
-    def do_GET(self):  # noqa: N802
-        data = self.blobs.get(self.path)
-        self.send_response(200 if data is not None else 404)
-        self.send_header("Content-Length", str(len(data or b"")))
-        self.end_headers()
-        self.wfile.write(data or b"")
-
-
-@pytest.fixture
-def blobs():
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Blobs)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{httpd.server_address[1]}"
-    _Blobs.blobs = {}
-
-    def put(name, data):
-        _Blobs.blobs[f"/{name}"] = data
-        return f"{base}/{name}"
-
-    yield put
-    httpd.shutdown()
-
-
-def _package(document, files=None):
-    files = {name: {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
-                    "content_type": "text/plain"} for name, data in (files or {}).items()}
-    raw = json.dumps({"document": document, "files": files, "weights": []},
-                     sort_keys=True, separators=(",", ":")).encode()
-    return raw, files
-
-
-def test_recipe_doc_checks_the_document(served, blobs):
-    manifest = _manifest("recipe-doc")
-    assert "recipes:\n  check: /looma/recipe/check" in manifest
-    engine = served("recipe-doc", "recipe_doc")
-    sample = json.loads((ENGINES / "recipe-doc" / "palette.json").read_text())
-    status, _head, body = _call(engine, "POST", "/looma/recipe/check",
-                                {"recipe": "anna/warm@1", "digest": "sha256:x",
-                                 "document": sample, "files": {}, "weights": []})
-    assert status == 200 and json.loads(body)["text"] == "палитра из 5 цветов, полос 7"
-    # Отказ 4xx словами: площадка покажет их автору и версию не сохранит.
-    for document, words in (({"palette": []}, "палитра пуста"),
-                            ({"palette": ["#fff", "#000000"]}, "не цвет"),
-                            ({"palette": ["#000000", "#ffffff"], "stripes": 0}, "stripes"),
-                            ({"palette": ["#000000", "#ffffff"], "glow": 1}, "незнакомые поля"),
-                            ({"palette": ["#000000"]}, "от 2 до 16"),
-                            ({"palette": ["#000000"], "extra": "more.txt"}, "приложите")):
-        status, _head, body = _call(engine, "POST", "/looma/recipe/check",
-                                    {"document": document, "files": {}})
-        assert status == 422 and words in json.loads(body)["error"]["message"], document
-    # Файл цветов движок качает по ссылке и сверяет отпечаток.
-    extra = b"#ffffff\n#ff0000\n"
-    url = blobs("more", extra)
-    files = {"more.txt": {"sha256": hashlib.sha256(extra).hexdigest(), "url": url}}
-    status, _head, body = _call(engine, "POST", "/looma/recipe/check",
-                                {"document": {"palette": ["#000000"], "extra": "more.txt"},
-                                 "files": files})
-    assert status == 200 and "3 цветов" in json.loads(body)["text"]
-    files["more.txt"]["sha256"] = "0" * 64
-    status, _head, body = _call(engine, "POST", "/looma/recipe/check",
-                                {"document": {"palette": ["#000000"], "extra": "more.txt"},
-                                 "files": files})
-    assert status == 422 and "отпечатком" in json.loads(body)["error"]["message"]
-
-
-def test_recipe_doc_takes_the_recipe_from_the_headers(served, blobs, monkeypatch):
-    engine = served("recipe-doc", "recipe_doc")
-    extra = b"#00ff00\n"
-    package, files = _package({"palette": ["#000000", "#ffffff"], "stripes": 2,
-                               "extra": "more.txt"}, {"more.txt": extra})
-    digest = hashlib.sha256(package).hexdigest()
-    headers = {"X-Looma-Recipe": "anna/warm@2", "X-Looma-Recipe-Digest": f"sha256:{digest}",
-               "X-Looma-Recipe-Url": blobs("package", package),
-               "X-Looma-Recipe-Files": json.dumps({"more.txt": blobs("more", extra)})}
-    fetched = []
-    real = engine.fetch
-    monkeypatch.setattr(engine, "fetch", lambda url: fetched.append(url) or real(url))
-    status, _head, body = _call(engine, "POST", "/v1/images/generations",
-                                {"prompt": "маяк", "size": "256x256"}, headers)
-    assert status == 200 and len(json.loads(body)["data"]) == 1
-    assert engine.RECIPES[f"sha256:{digest}"]["palette"] == ["#000000", "#ffffff", "#00ff00"]
-    # Тот же отпечаток второй раз не качается.
-    assert len(fetched) == 2
-    _call(engine, "POST", "/v1/images/generations", {"prompt": "маяк", "size": "256x256"},
-          headers)
-    assert len(fetched) == 2
-    # Пакет, который не сходится с отпечатком, движок не берёт.
-    bad = {**headers, "X-Looma-Recipe-Digest": "sha256:" + "1" * 64}
-    status, _head, body = _call(engine, "POST", "/v1/images/generations",
-                                {"prompt": "маяк", "size": "256x256"}, bad)
-    assert status == 422 and "отпечатком" in json.loads(body)["error"]["message"]
-    # Без рецепта модель рисует палитрой по умолчанию.
-    status, _head, _body = _call(engine, "POST", "/v1/images/generations",
-                                 {"prompt": "маяк", "size": "256x256"})
-    assert status == 200
+def test_palette_method_receives_release_files(served):
+    engine = served("palette", "palette_engine")
+    body = {"prompt": "sea", "size": "256x256", "assets": {
+        "data": {"palette": ["#001122"], "extra": "sea.txt"},
+        "text": {"sea.txt": "#ffffff"}}}
+    status, _, raw = _call(engine, "POST", "/v1/images/generations", body)
+    assert status == 200 and json.loads(raw)["data"][0]["b64_json"]
+    body["assets"].pop("text")
+    assert _call(engine, "POST", "/v1/images/generations", body)[0] == 422
+    body["assets"] = {"unrecognized": True}
+    assert _call(engine, "POST", "/v1/images/generations", body)[0] == 400

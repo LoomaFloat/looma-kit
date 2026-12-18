@@ -26,7 +26,7 @@ CASES = {
                      "<title>Студия изображений · Looma Float</title>"),
     "video-studio": ("looma-video", "studio.py", "<title>Видеостудия · Looma Float</title>"),
     "storyboard": ("storyboard", "app.py", "<title>Раскадровка</title>"),
-    "curator": ("looma-curator", "app.py", "<title>Куратор рецептов · Looma Float</title>"),
+    "curator": ("looma-curator", "app.py", "<title>Куратор методов · Looma Float</title>"),
 }
 #: Чего не должно быть в открытом репозитории.
 INTERNAL = ("/Users/", "LoomaFloat/client", "devkit", "admin", "от Looma")
@@ -108,9 +108,7 @@ def test_every_example_starts_and_serves_its_page(tmp_path, api, example):  # no
         proc.kill()
 
 
-def test_curator_asks_for_consent_and_files_a_draft_with_the_person_key(tmp_path, api):  # noqa: F811
-    """Учебный сервис входа с правами: без ключа человека ведёт за согласием, с
-    ключом заводит черновик рецепта токеном сервиса вместе с ключом."""
+def test_curator_exports_private_method(tmp_path, api):  # noqa: F811
     base, state = api
     state.handle = "anna"
     root = _clean_copy("curator", tmp_path)
@@ -127,18 +125,11 @@ def test_curator_asks_for_consent_and_files_a_draft_with_the_person_key(tmp_path
             url + "/save", data=b"name=contracts&system=%D0%AE%D1%80%D0%B8%D1%81%D1%82",
             headers={**person, "Content-Type": "application/x-www-form-urlencoded"}),
             timeout=5).read().decode()
-        assert "anna/contracts" in saved and "заведён" in saved
-        # Настройку моделью больше не делают: рецепт зовут по имени.
-        assert "по имени" in saved and "свою модель" not in saved
+        manifest = json.loads(saved)
+        assert manifest["name"] == "contracts"
+        assert manifest["methods"]["chat"]["access"] == "private"
+        assert manifest["methods"]["chat"]["body"]["messages"][0]["content"] == "Юрист"
     finally:
         proc.kill()
-    assert ("POST", "/api/recipes", "lak_test") in state.persons
-    sent = [json.loads(c[3]) for c in state.calls if c[:2] == ("POST", "/api/recipes")]
-    assert sent[-1]["base"] and sent[-1]["preset"] == {"system": "Юрист"}
-
-
-def test_curator_listing_says_to_call_the_recipe_by_name():
-    """Страница сервиса на витрине: рецепт зовут по имени, моделью его не делают."""
-    manifest = (EXAMPLES / "curator" / "looma.yaml").read_text(encoding="utf-8")
-    description = manifest.split("description: |", 1)[1].split("\n  category:", 1)[0]
-    assert "по имени" in description and "свою модель" not in description
+    assert ("GET", "/api/services", "lak_test") in state.persons
+    assert not [c for c in state.calls if c[:2] == ("POST", "/api/recipes")]

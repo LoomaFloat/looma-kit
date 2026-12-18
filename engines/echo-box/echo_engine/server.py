@@ -10,7 +10,7 @@
 
 Остальное так же: `GET /health` отвечает 200 и `{"status": "ok"}`, когда
 движок готов; `POST /v1/chat/completions` принимает запрос в формате OpenAI и
-возвращает `usage`; имя модели приходит в `LOOMA_MODEL_ID`, поля рецепта одним
+возвращает `usage`; имя модели приходит в `LOOMA_MODEL_ID`, параметры запуска одним
 JSON в `LOOMA_ENGINE_OPTIONS`.
 
     LOOMA_SERVE_PORT=8000 python -m echo_engine.server

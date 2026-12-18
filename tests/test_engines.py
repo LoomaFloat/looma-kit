@@ -96,7 +96,7 @@ def test_llm_answers_whole_and_as_a_stream_with_usage(llm, monkeypatch):
     assert status == 200 and body["choices"][0]["message"]["content"] == "Привет, мир"
     assert body["usage"] == {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
     assert body["model"] == "alice/qwen"
-    # Запрос просил больше, чем разрешила модель: предел рецепта держится.
+    # Запрос просил больше, чем разрешила модель: предел модели держится.
     assert seen["params"] == {"max_new_tokens": 100, "do_sample": False, "temperature": None,
                               "top_p": None, "top_k": None}
 
@@ -214,31 +214,3 @@ def test_own_api_long_computation(own_api):
     assert _raw(own_api, "DELETE", "/slow/run_long")[0] == 200
     assert own_api.SLOW["run_long"]["cancelled"] is True
     assert _raw(own_api, "DELETE", "/slow/unknown")[0] == 404
-
-
-def test_echo_takes_the_recipe_in_the_request(monkeypatch):
-    """Учебный движок объявляет рецепт в запросе и отвечает на POST /v1/runs."""
-    assert "runs: true" in (ENGINES / "echo" / "looma-engine.yaml").read_text()
-    monkeypatch.syspath_prepend(str(ENGINES / "echo"))
-    monkeypatch.setenv("LOOMA_ENGINE_OPTIONS", "{}")
-    sys.modules.pop("echo_engine.server", None)
-    from echo_engine import server
-
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    try:
-        url = f"http://127.0.0.1:{httpd.server_port}/v1/runs"
-        body = json.dumps({"recipe": {"tone": "loud", "repeat": 2, "prefix": "> "},
-                           "inputs": {"text": "привет"}}).encode()
-        request = urllib.request.Request(url, data=body, method="POST",
-                                         headers={"Content-Type": "application/json",
-                                                  "X-Looma-Job": "cmp_1"})
-        with urllib.request.urlopen(request, timeout=5) as answer:
-            doc = json.loads(answer.read())
-        assert doc["output"] == "> ПРИВЕТ ПРИВЕТ" and doc["job"] == "cmp_1"
-        bad = urllib.request.Request(url, data=b'{"inputs": {}}', method="POST")
-        with pytest.raises(urllib.error.HTTPError) as refused:
-            urllib.request.urlopen(bad, timeout=5)
-        assert refused.value.code == 400
-    finally:
-        httpd.shutdown()

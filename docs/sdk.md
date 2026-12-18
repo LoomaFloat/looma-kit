@@ -41,7 +41,7 @@ mp4 = looma.video("MiniMaxAI/MiniMax-H3", "A red fox in a snowy forest", quality
 
 | Метод | Что делает |
 |---|---|
-| `chat(model, messages=None, **params)` | ответ модели текстом (`build="…"` в `params` закрепляет сборку, так же у `chat_stream`, `image`, `video`). `messages` бывает строкой (одно сообщение пользователя) или списком сообщений в формате OpenAI. Остальные параметры как в OpenAI: `temperature`, `max_tokens` и другие. [Рецепт автора](recipes.md#call) с полями входа вызывают без сообщений: `chat("anna/contract-translator", input={"text": "…"})` |
+| `chat(model, messages=None, **params)` | Чат с моделью. Параметр `build` закрепляет сборку |
 | `chat_stream(model, messages, **params)` | ответ кусками по мере генерации, для чатов, где текст печатается на глазах |
 | `chat_raw(model, messages, **params)` | ответ целиком, как его отдаёт API |
 | `image(model, prompt="", *, images=None, n=1, size=None, **params)` | список изображений PNG байтами. С `images` (файлы, байты, ссылки) правка по ним. Поля движка, например `seed` и `num_inference_steps`, передаются как есть |
@@ -51,21 +51,20 @@ mp4 = looma.video("MiniMaxAI/MiniMax-H3", "A red fox in a snowy forest", quality
 | модели на движках авторов | `chat`, `chat_stream`, `image`, `video`, `embed`, `rerank` зовут и модели на движках авторов, если язык есть в `kinds` движка. Какие языки у модели, пишет поле `kinds` в `/v1/models`. Свой API любой модели на движке автора: `run(…)`, раздел «Модель со своим API» ниже |
 | `run(model, path="/", *, method="POST", body=None, headers=None, wait=True, build="")` | вызов модели со своим API (движок автора, `автор/модель`): запрос уходит службе как есть, ответ `Answer` (`status`, `headers`, `content`, `text`, `json()`). `body`: байты, строка или объект (уйдёт JSON). С `wait=False` долгое вычисление: ответ `Job` |
 | `job(id)` | задание по номеру (`run_…`, `cmp_…`): `status`, `progress`, `refresh()`, `wait()`, `content()`, `save(путь)`, `cancel()`; выходы файлами (граф ComfyUI и другие службы с несколькими файлами): `outputs`, `output(номер)`, `save_outputs(папка)` |
-| `recipes.call(model, *, inputs=None, files=None, wait=True)` | черновик рецепта полей движка или графа ComfyUI заданием, `model` в виде `автор/рецепт@N` или `автор/рецепт@черновик`; ответ `Job` (`content()`, `outputs`, `save_outputs(папка)`). Черновик настройки зовут как модель: `chat("автор/рецепт@N", …)`. Раздел [Черновики](recipes.md#drafts) |
-| `jobs(kind="", *, limit=50)` | свои задания (`GET /v1/jobs`), свежие первыми: `kind="recipe"` вызовы черновиков рецептов (`cmp_…`), `run`, `image`, `video`; пусто все. Одно задание: `job(id)` |
-| `upload(path, purpose="input")` | положить файл в хранилище площадки (`/v1/files`): ответ с номером `id`, его называют в `recipes.call(files={имя: id})` |
+| `jobs(kind="", *, limit=50)` | Список заданий. Значение `method` выбирает методы, `run` выбирает пробы редактора |
+| `upload(path, purpose="input")` | положить файл в хранилище площадки (`/v1/files`): ответ с номером `id`, его называют в `addresses.call(files={имя: id})` |
 | `income(period="month")` | доход автора: сервисы, свои модели, доли движков, узлы (ключом автора, не токеном сервиса) |
 | `models(query="")` | модели каталога; `query`: имя, прежнее имя или адрес весов (`Qwen/Qwen3-8B`): так ищут модель до того, как заводить свою |
 | `builds` | сборки: `list()`, `get(ref)`, `add(name, engine=…, extensions=[…], summary=, cards=, surcharge=)`, `update(ref, summary=, cards=, surcharge=)`, `attach(model, build, own=False, name="")`, `detach(id)` (номер строки сборки: `id` из ответа `attach` или из `builds` своей модели) или `detach(model=…, build=…)` (по имени модели и сборки: так отцепляет тот, кто присоединил сборку к модели площадки). Раздел [Сборки](builds.md#builds) |
 | `hf_accounts()`, `hf_forget(name)` | подтверждённые аккаунты HuggingFace (`{enabled, accounts, login_url}`) и снять подтверждение; модели на их весах принадлежат автору |
 | `for_client(client)` | копия `Looma` с тем же ключом и адресом; её вызовы моделей записываются на клиента каталога |
-| `for_person(key)` | копия `Looma` с токеном сервиса и ключом человека: её `recipes`, `weights` и `entries` действуют в каталоге человека ([Действия в каталоге человека](#person)) |
+| `for_person(key)` | Клиент для работы с каталогом человека в пределах выданных прав |
 | `access` | доступы сервисов к своему каталогу: `list()`, `revoke(id)` (ключом человека, как `looma access`) |
 | `charge(event, client=None, *, quantity=1, id=None)` | отметить событие из раздела `events` для клиента |
 
 Ответ чата, изображения, векторы и оценки SDK ждёт до 15 минут: спящую модель будит первый вызов.
 
-У модели может быть несколько сборок, обычный вызов идёт на любую. Параметр `build`
+Все присоединённые сборки перечислены в `builds`. Для вызова без закрепления площадка выбирает совместимый вариант из `automatic_builds`. Параметр `build`
 любого вызова (`chat(…, build="bob/v100")`, у `run` заголовок `X-Looma-Build`)
 закрепляет сборку: ответит только она. Закрепляют, только когда сервису нужно поведение
 именно этой сборки; то же в манифесте: `build` в шаге `gpu:` ([Закрепить
@@ -147,10 +146,6 @@ def handle(request):
     person = person_of(request.headers)          # X-Looma-Account-Key или None
     if person is None:
         return redirect(consent_url("/made"))     # страница согласия площадки и обратно
-    made = looma.for_person(person).recipes.add(
-        "contracts", base="nvidia/Qwen3.8-Flash-Next-NVFP4", preset={"system": "Ты помогаешь юристу…"})
-    if "catalog.publish" in rights_of(request.headers):
-        looma.for_person(person).recipes.publish(made["ref"])
 ```
 
 | Функция | Что делает |
@@ -163,22 +158,11 @@ def handle(request):
 
 | Метод | Что делает |
 |---|---|
-| `recipes.view()` | `{"mine": […], "open": […], "handle"}`: рецепты человека (у каждого `ref`, `version`, `status`, `made_by` с `app` и `title`, если запись завёл сервис) и открытые рецепты авторов |
-| `recipes.add(name, *, base="", preset=None, engine="", fields=None, document=None, files=None, weights=None, summary="")` | рецепт человека или его новая версия: настройка поверх модели (`base`, `preset` с `system`, `template`, `inputs`, `params`), поля движка (`engine`, `fields`) или документ для движка автора (`document` с целью `base` или `engine`, `files` как `{имя: путь, байты или {"sha256": …} файла прежней версии}`, `weights` списком `автор/веса@N`). Отказ проверки движком приходит `LoomaError` его словами. Ответ с `ref`, `version` и `call` (имя, по которому рецепт зовут, публикация); то же имя даёт новую версию. Надбавку (`price`) ключ человека не задаёт: её назначает сам человек в кабинете |
-| `recipes.update(ref, summary=…)` | описание рецепта |
-| `recipes.get(ref)`, `recipes.copy(ref, name="")` | рецепт с версиями; копия открытого рецепта у человека |
-| `recipes.document(ref)`, `recipes.check(ref)` | документ версии (`автор/рецепт@N`, `@черновик` или свежей) с файлами, весами и целью; проверить версию движком ещё раз, в ответе итог проверки (`state`: `passed`, `refused`, `unchecked`, `form`, и `text` словами движка) |
-| `recipes.create_model(ref, name)` | модель человека из его рецепта полей; она спит без вызовов. Настройку и граф моделью не делают: их зовут по имени |
 | `weights.add("владелец/репозиторий", summary=…)`, `weights.view()` | запись весов человека; другим авторам она закрыта, открыть её может он сам или сервис с правом `catalog.publish` |
 | `entries.create({"name", "repo"})` | модель человека: те же поля, что у `looma model add`; `min_replicas` больше 0 и цена закрыты |
-| `recipes.publish(ref)`, `recipes.open(ref)`, `entries.publish(id)` | только с правом `catalog.publish`: опубликовать рецепт (его зовут все), открыть рецепт авторам (смотрят и копируют), опубликовать модель; всё через проверку площадки |
-| `chat("автор/рецепт@N", messages)`, `image("автор/рецепт@N", prompt)` | черновик рецепта-настройки человека: отвечает модель под ним; платит автор сервиса, цена модели без надбавки |
-| `recipes.call("автор/рецепт@N", inputs=…, files=…)` | черновик рецепта полей движка или графа человека заданием, ответ `Job`; время карты платит автор сервиса. Задание досчитается и после того, как ключ истёк: ответ читают свежим ключом того же человека |
+| `entries.publish(id)` | предложить модель на проверку с правом `catalog.publish` |
 
-Записи ложатся с пометкой «сделано сервисом». Из вызовов ключу открыты только черновики
-рецептов человека (`автор/рецепт@N`); в `gpu:` их не объявляют. Модели и опубликованные
-рецепты зовите обычным `looma`: с ключом человека они получат `403`, а сервисный токен,
-наоборот, не зовёт черновики. Отказ
+Запись сохраняет имя создавшего её сервиса. Причины отказа
 различают по `LoomaError.kind`: `consent_required` (отозвали, истёк: ведите за согласием
 снова) и `insufficient_rights` (закрыто правами: покажите причину). Ключ живёт десять
 минут: долгую работу делайте до записи, а запись отдельным запросом. Подробно:
@@ -225,3 +209,60 @@ job.wait().save("fox.mp4")
 Ошибка API приходит исключением `LoomaError` с кодом и причиной словами:
 `exc.status`, `exc.message`. На `429` SDK ждёт `Retry-After` и повторяет запрос сам, до
 трёх раз.
+
+## Методы сервисов
+
+У существующего сервиса метод можно выпустить из одного манифеста без архива.
+Вызов `Looma().apps.release_methods("demo", text)` принимает содержимое `looma.yaml`
+и создаёт релиз в staging. Для проектов с файлами или процессами используйте
+`looma deploy`. Доступ для внешних клиентов требует публикации страницы сервиса.
+
+Если обработчик ASGI вызывает методы других сервисов, оберните его в middleware.
+
+```python
+from loomafloat import MethodContext
+
+app = MethodContext(app)
+```
+
+SDK возьмёт идентификатор родительской операции из запроса и передаст его
+зависимому методу. В других фреймворках передайте входящий `X-Looma-Operation`
+в аргументе `parent_operation`. Не пересылайте токен клиента другому сервису.
+Общий срок цепочки до начала фоновой работы или окончания потока составляет
+15 минут. Глубина цепочки ограничена восемью вызовами.
+
+
+```python
+from loomafloat import Looma
+
+answer = Looma().method("translator", "translate", 1, {"text": "hello"},
+                        retry_key="order-145-translate")
+print(answer.status, answer.headers.get("x-looma-operation"))
+print(answer.content)
+```
+
+Для платного метода передайте `max_price=25`, если готовы потратить до 25 копеек на вызов. По умолчанию допустимы только бесплатные вызовы. При вызове из сервиса цену ограничивает также `max_price` зависимости релиза.
+
+`environment="staging"` выбирает проверочный релиз собственного проекта. Для передачи байтов укажите `content_type` и передайте байты вместо словаря. При повторе одного запроса сохраните ключ и тело. Если уже принятый вызов ещё выполняется, ответ 409 содержит идентификатор операции. Для нового вызова нужен новый ключ.
+
+### Результат фонового метода
+
+Для метода с `target.mode: job` первый ответ содержит ID задания. Свой HTTP-обработчик
+тоже может вернуть 202. Свойство `answer.job_id` проверяет ID операции и адрес задания
+из заголовков площадки.
+
+```python
+api = Looma()
+answer = api.method("route", "solve", 1, {"points": [[1, 2], [3, 4]]})
+if answer.job_id:
+    job = api.job(answer.job_id).wait()
+    if job.doc["has_result"]:
+        job.save("result.bin")
+else:
+    print(answer.content)
+```
+
+Сохраните ID операции, чтобы продолжить после перезапуска процесса. Если исходный
+вызов сделан через `api = Looma().for_client(ref)`, запрашивайте статус, результат и
+отмену с тем же `ref`. Метод возвращает HTTP-статус ответа модели в `job.doc["http_status"]`.
+Сохранённый ответ может содержать ошибку модели.

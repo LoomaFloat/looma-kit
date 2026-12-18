@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 import pytest
 
 import loomafloat
-from loomafloat import cli, http, ops
+from loomafloat import cli, http
 from loomafloat.mcp import TOOLS, Server
 
 KEY = "looma_sk_test"
@@ -57,7 +57,7 @@ class St:
                                     "bytes": 11, "url": "/v1/jobs/run_json/content"},
                          "detail": {"model": "anna/api", "method": "POST", "path": "/"}},
             # Черновик графа: url (JSON ComfyUI) и выходы файлами.
-            "cmp_graph": {"id": "cmp_graph", "object": "job", "type": "recipe",
+            "cmp_graph": {"id": "cmp_graph", "object": "job", "type": "run",
                           "status": "succeeded", "progress": 100,
                           "result": {"status": 200, "content_type": "application/json",
                                      "bytes": 30, "url": "/v1/jobs/cmp_graph/content",
@@ -256,7 +256,6 @@ def test_job_run_json_в_папку_расширение(srv, capsys, tmp_path):
     assert (tmp_path / "run_json.json").exists(), sorted(p.name for p in tmp_path.iterdir())
 
 
-@pytest.mark.skip(reason="вне части И: «Было раньше, вне пунктов ревью», на потом")
 def test_job_out_новая_папка_со_слешем(srv, capsys, tmp_path):
     """`--out res/` (папки ещё нет): kit пишет файл `res`, а не папку."""
     code, out, err = run(capsys, "job", "image_abc", "--out", str(tmp_path / "res") + "/")
@@ -319,17 +318,13 @@ def test_mcp_граф_api_async_без_input_тело(srv):
     assert sent == [b""], sent
 
 
-@pytest.mark.skip(reason="вне части И: «Было раньше, вне пунктов ревью», на потом")
-def test_mcp_граф_изображения_с_input_без_async_идёт_в_чат(srv):
-    """MCP: input у рецепта-графа изображений без async и image_prompt идёт в
-    чат (CLI зовёт изображение). Было и до 9ddddd6."""
-    base, st = srv
-    try:
+def test_mcp_image_needs_prompt(srv, tmp_path):
+    import pytest
+    with pytest.raises(TypeError, match="input"):
         Server().looma_call(model="anna/portrait", input={"seed": 1})
-    except Exception:
-        pass
-    paths = [p for m, p, b, _ in st.calls if m == "POST"]
-    assert "/v1/images/generations" in paths, paths
+    target = tmp_path / "answer.png"
+    Server().looma_call(model="anna/portrait", image_prompt="portrait", out=str(target))
+    assert target.read_bytes() == PNG
 
 
 def test_mcp_job_out_папка(srv, tmp_path):
@@ -370,7 +365,6 @@ def test_attach_повтор_старый_сервер(srv, capsys):
     assert code == 1 and "409: такая модель уже есть" in err
 
 
-@pytest.mark.skip(reason="вне части И: «Было раньше, вне пунктов ревью», на потом")
 def test_attach_own_повтор_без_слова_уже(srv, capsys):
     run(capsys, "build", "attach", "Qwen/Qwen3-8B", "bob/v100", "--own", "--name", "try")
     code, out, err = run(capsys, "build", "attach", "Qwen/Qwen3-8B", "bob/v100", "--own",
@@ -409,19 +403,19 @@ def test_detach_по_имени_старый_сервер(srv, capsys):
 # ------------------------------------------------------------ номер kit
 def test_номер_0101_везде(srv, capsys):
     kit = Path(loomafloat.__file__).resolve().parent.parent
-    assert loomafloat.__version__ == "0.12.0"
-    assert http.USER_AGENT == "loomafloat/0.12.0"
-    assert 'version = "0.12.0"' in (kit / "pyproject.toml").read_text()
-    assert 'name = "loomafloat"\nversion = "0.12.0"' in (kit / "uv.lock").read_text()
-    assert json.loads((kit / ".claude-plugin/plugin.json").read_text())["version"] == "0.12.0"
+    assert loomafloat.__version__ == "0.15.1"
+    assert http.USER_AGENT == "loomafloat/0.15.1"
+    assert 'version = "0.15.1"' in (kit / "pyproject.toml").read_text()
+    assert 'name = "loomafloat"\nversion = "0.15.1"' in (kit / "uv.lock").read_text()
+    assert json.loads((kit / ".claude-plugin/plugin.json").read_text())["version"] == "0.15.1"
     for skill in (kit / "skills").glob("*/SKILL.md"):
-        assert 'version: "0.12.0"' in skill.read_text(), skill
+        assert 'version: "0.15.1"' in skill.read_text(), skill
     code, out, err = run(capsys, "job", "image_abc")
     base, st = srv
-    assert {ua for *_x, ua in st.calls} == {"loomafloat/0.12.0"}
+    assert {ua for *_x, ua in st.calls} == {"loomafloat/0.15.1"}
     with pytest.raises(SystemExit):
         cli.main(["--version"])
-    assert capsys.readouterr().out.strip() == "looma 0.12.0"
+    assert capsys.readouterr().out.strip() == "looma 0.15.1"
 
 
 def test_совет_обновить_kit_велит_заново_поставить_skills():

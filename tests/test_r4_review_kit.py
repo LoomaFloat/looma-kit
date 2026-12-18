@@ -26,9 +26,8 @@ def test_cli_job_выходы_графа_в_новую_папку(srv, capsys, t
     assert target.is_dir() and any(p.suffix == ".png" for p in target.iterdir())
 
 
-def test_цена_рецепта_графа_за_вызов_в_looma_models():
-    """/v1/models отдаёт у рецепта-графа `price_call` (п. 16 части И), а
-    `looma models` её не пишет: цены у графа нет вовсе."""
+def test_цена_модели_за_вызов_в_looma_models():
+    """В списке моделей видна цена вызова."""
     row = {"id": "anna/portrait", "kind": "image", "price_in": None, "price_out": None,
            "price_image": None, "price_second": None, "price_call": 500}
     assert "за вызов" in ops.model_price_text(row)

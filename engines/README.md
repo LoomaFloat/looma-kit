@@ -21,7 +21,7 @@
 | [`cpu-image`](cpu-image/) | язык изображений: рисует пейзаж по промпту на процессоре, без весов и без пакетов. Модели на нём отвечают на `/v1/images/generations` вместе с моделями сети |
 | [`mini-embed`](mini-embed/) | языки эмбеддингов и rerank на небольшой модели с HuggingFace (`intfloat/multilingual-e5-small`), работает и на процессоре |
 | [`frames-video`](frames-video/) | язык видео без весов: собирает короткий ролик из нарисованных кадров, кодирует ffmpeg из пакета `imageio-ffmpeg` |
-| [`recipe-doc`](recipe-doc/) | принимает рецепт-документ: палитру JSON-ом и файл цветов, проверяет его при сохранении версии и рисует его цветами. Пример документа `palette.json` |
+| [`palette`](palette/) | рисует цветные полосы по JSON-файлу релиза |
 
 ## Как устроен движок
 
@@ -58,8 +58,6 @@
   Образец `mini-embed`.
 
 Модели такого движка отвечают по общим адресам площадки вместе с моделями сети.
-Движок с блоком `recipes` принимает рецепт-документ (`recipe-doc`). Договор каждого
-языка и рецепта: [Свой движок](../docs/engines.md#languages).
 
 Запустить у себя:
 
@@ -179,17 +177,7 @@ looma model add frames --engine anna/frames-video
 looma call anna/frames --video "волна" --out wave.mp4
 ```
 
-Рецепт-документ на движке `recipe-doc`: цель модель на нём или сам движок.
-
-```bash
-looma engine try engines/recipe-doc
-looma model add stripes --engine anna/recipe-doc
-looma recipe add warm --base anna/stripes --document engines/recipe-doc/palette.json
-looma call anna/warm --image "маяк" --out warm.png
-looma recipe add cold --engine anna/recipe-doc --document engines/recipe-doc/palette.json
-echo '{"palette": []}' > bad.json
-looma recipe add broken --base anna/stripes --document bad.json   # отказ словами движка
-```
+В папке `engines/palette` показан вызов с [файлом релиза](../docs/methods.md).
 
 ## Опубликовать
 

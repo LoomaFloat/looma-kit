@@ -11,7 +11,7 @@ from loomafloat.mcp import Server
 
 
 class Stub:
-    """Kit без сети: каталог знает один рецепт-граф, задание заводится сразу."""
+    """Kit без сети: каталог знает одну модель, задание заводится сразу."""
 
     key = "looma_sk_test"
 
@@ -28,7 +28,7 @@ class Stub:
                                                        "type": kind})
 
     def run(self, *args, **kwargs):
-        raise AssertionError("рецепт-граф изображений не идёт в run")
+        raise AssertionError("модель изображений не идёт в run")
 
 
 def test_п33_mcp_async_граф_ставит_задание():
@@ -64,12 +64,11 @@ def test_п30_повторное_присоединение_словами():
 
 
 def test_п36_номер_kit():
-    assert loomafloat.__version__ == "0.12.0"
+    assert loomafloat.__version__ == "0.15.1"
 
 
 def test_mcp_граф_со_своим_api_и_input_идёт_в_run():
-    """Как CLI: рецепт-граф вида api с полями входа зовут через /v1/run, а не
-    чатом."""
+    """Как CLI: метод HTTP передаёт тело запроса через /v1/run."""
     ran = []
 
     class Api(Stub):
@@ -82,7 +81,7 @@ def test_mcp_граф_со_своим_api_и_input_идёт_в_run():
             raise AssertionError("граф со своим API не чат")
 
     answer = Server(looma=Api(kind="api")).looma_call(model="anna/portrait",
-                                                      input={"steps": 4})
+                                                      body={"steps": 4})
     assert ran == [("anna/portrait", "/", {"steps": 4})] and answer["status"] == 200
 
 

@@ -21,13 +21,14 @@
 
 Действовать в каталоге человека (раздел `account` в looma.yaml): с его
 согласия шлюз кладёт в запрос ключ человека (`person_of(headers)`), и
-`looma.for_person(ключ).recipes.add(…)` заводит черновик у него. Ключа нет —
+`looma.for_person(ключ).weights` работает с весами человека. Если ключа нет,
 ведите человека на `consent_url("/куда-вернуться")`.
 """
 
 from __future__ import annotations
 
 import base64
+from contextvars import ContextVar
 import json
 import mimetypes
 import os
@@ -36,7 +37,7 @@ import time
 import urllib.parse
 import uuid
 from pathlib import Path
-from typing import Dict, Iterable, Iterator, List, Optional, Union
+from typing import Iterable, Iterator, List, Optional, Union
 
 from loomafloat import config
 from loomafloat.http import (ACCOUNT_KEY_HEADER, Bearer, LoomaError, get_json, open_stream, request,
@@ -80,10 +81,16 @@ class Video:
         return self.doc.get("status", "")
 
     def refresh(self) -> "Video":
-        self.doc = get_json(self.looma.url(f"/v1/videos/{self.id}"), key=self.looma.key)
+        if self.id.startswith("method-"):
+            self.doc = Job(self.looma, self.doc).refresh().doc
+        else:
+            self.doc = get_json(self.looma.url(f"/v1/videos/{self.id}"), key=self.looma.key)
         return self
 
     def wait(self, *, poll_s: float = 15.0, timeout_s: float = 3 * 3600.0) -> "Video":
+        if self.id.startswith("method-"):
+            self.doc = Job(self.looma, self.doc).wait(poll_s=poll_s, timeout_s=timeout_s).doc
+            return self
         deadline = time.monotonic() + timeout_s
         if self.status not in ("completed", "failed", "cancelled"):
             self.refresh()              # могло досчитаться, пока вызывающий был занят
@@ -100,8 +107,10 @@ class Video:
 
     def content(self) -> bytes:
         """mp4 — когда готово (ждёт, если ещё нет)."""
-        if self.status != "completed":
+        if self.status not in ("completed", "succeeded"):
             self.wait()
+        if self.id.startswith("method-"):
+            return Job(self.looma, self.doc).content()
         return self.looma.download(f"/v1/videos/{self.id}/content")
 
     def save(self, path: Union[str, Path]) -> Path:
@@ -177,15 +186,31 @@ class Answer:
     def json(self):
         return json.loads(self.content or b"null")
 
+    @property
+    def job_id(self) -> Optional[str]:
+        """Номер фонового метода. Обычный HTTP-ответ 202 тоже возможен."""
+        operation = self.headers.get("x-looma-operation", "")
+        if (self.status == 202 and operation.startswith("method-")
+                and self.headers.get("location") == f"/v1/jobs/{operation}"):
+            return operation
+        return None
+
     def __repr__(self) -> str:
         return f"<Answer {self.status}, {len(self.content)} байт>"
+
+
+def has_job_result(doc: dict) -> bool:
+    """У метода ответ хранится по ID операции, URL в документ не входит."""
+    if doc.get("type") == "method":
+        return bool(doc.get("has_result"))
+    return bool((doc.get("result") or {}).get("url"))
 
 
 class Job:
     """Задание площадки (`/v1/jobs`): долгий вызов модели со своим API и
     другие задания. Статусы: queued, running, succeeded, failed, cancelled."""
 
-    DONE = ("succeeded", "failed", "cancelled")
+    DONE = ("succeeded", "failed", "cancelled", "interrupted")
 
     def __init__(self, looma: "Looma", doc: dict) -> None:
         self.looma = looma
@@ -204,7 +229,13 @@ class Job:
         return self.doc.get("progress")
 
     def refresh(self) -> "Job":
-        self.doc = get_json(self.looma.url(f"/v1/jobs/{_q(self.id)}"), key=self.looma.key)
+        url = self.looma.url(f"/v1/jobs/{_q(self.id)}")
+        if self.id.startswith("method-"):
+            # У метода клиент входит в идентификатор владельца операции.
+            _, _, body = request("GET", url, key=self.looma.key, headers=self.looma._headers())
+            self.doc = json.loads(body)
+        else:
+            self.doc = get_json(url, key=self.looma.key)
         return self
 
     def wait(self, *, poll_s: float = 10.0, timeout_s: float = 24 * 3600.0) -> "Job":
@@ -218,7 +249,7 @@ class Job:
                 raise LoomaError(0, f"задание {self.id} не готово за {timeout_s:.0f} с")
             time.sleep(poll_s)
             self.refresh()
-        if self.status != "succeeded" and not (self.doc.get("result") or {}).get("url"):
+        if self.status != "succeeded" and not has_job_result(self.doc):
             error = self.doc.get("error")
             why = error.get("message") if isinstance(error, dict) else error
             raise LoomaError(0, f"задание {self.id}: {self.status}" + (f" — {why}" if why else ""))
@@ -242,7 +273,7 @@ class Job:
 
     def cancel(self) -> "Job":
         _s, _h, body = request("DELETE", self.looma.url(f"/v1/jobs/{_q(self.id)}"),
-                               key=self.looma.key)
+                               key=self.looma.key, headers=self.looma._headers() if self.id.startswith("method-") else {})
         if body:
             self.doc = json.loads(body)
         return self
@@ -274,6 +305,25 @@ class Job:
         return saved
 
 
+_operation = ContextVar("looma_parent_operation", default="")
+
+
+class MethodContext:
+    """ASGI middleware. Контекст из шлюза ограничен одним запросом, включая поток."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        operation = dict(scope.get("headers", ())).get(b"x-looma-operation", b"").decode("ascii", "ignore")
+        token = _operation.set(operation)
+        try:
+            return await self.app(scope, receive, send)
+        finally:
+            _operation.reset(token)
+
+
 class Looma:
     def __init__(self, api_url: Optional[str] = None, key: Optional[str] = None,
                  client: Optional[str] = None) -> None:
@@ -287,7 +337,6 @@ class Looma:
         self.nodes = Nodes(self)
         self.comfy = Comfy(self)
         self.weights = Weights(self)
-        self.recipes = Recipes(self)
         self.builds = Builds(self)
         self.access = Access(self)
 
@@ -298,12 +347,8 @@ class Looma:
         return made
 
     def for_person(self, person: Optional[str]) -> "Looma":
-        """Токен сервиса с ключом человека (`person_of(headers)`): `recipes`,
-        `weights` и `entries` действуют в каталоге человека, записи помечены
-        «сделано сервисом». Только черновики и, с правом publish, публикация.
-        Из вызовов открыты только черновики рецептов человека (`chat`, `image`,
-        `recipes.call` с `автор/рецепт@N`); модели и опубликованные рецепты зовут
-        обычным `looma`."""
+        """Доступ к каталогу человека по выданному согласию.
+        Для публикации моделей и весов требуется catalog.publish."""
         if not person:
             raise LoomaError(403, "ключа человека нет: ведите его за согласием "
                                   f"({CONSENT_PATH}?next=…)")
@@ -312,7 +357,10 @@ class Looma:
         return made
 
     def _headers(self) -> dict:
-        return {"X-Looma-Client": self.client} if self.client else {}
+        headers = {"X-Looma-Client": self.client} if self.client else {}
+        if _operation.get():
+            headers["X-Looma-Parent-Operation"] = _operation.get()
+        return headers
 
     def charge(self, event: str, client: Optional[str] = None, *, quantity: float = 1,
                id: Optional[str] = None) -> dict:
@@ -332,8 +380,9 @@ class Looma:
     def download(self, path: str) -> bytes:
         """Файл результата: API отвечает ссылкой на хранилище (подписанной,
         на час) — за ней идём без ключа: он нужен только API."""
+        headers = self._headers() if path.startswith("/v1/jobs/method-") else {}
         status, head, body = request("GET", self.url(path), key=self.key, follow=False,
-                                     timeout=CALL_TIMEOUT_S)
+                                     headers=headers, timeout=CALL_TIMEOUT_S)
         location = {k.lower(): v for k, v in head.items()}.get("location")
         if 300 <= status < 400 and location:
             _s, _h, body = request("GET", location, timeout=CALL_TIMEOUT_S)
@@ -341,7 +390,7 @@ class Looma:
 
     # ------------------------------------------------------------ модели
     def models(self, query: str = "") -> List[dict]:
-        """Модели и рецепты каталога. `query` — имя, прежнее имя или адрес весов
+        """Модели каталога. `query` — имя или адрес весов
         (`Qwen/Qwen3-8B`): одни веса — одна модель, её ищут до того, как
         заводить свою."""
         rows = get_json(self.url("/v1/models"), key=self.key)["data"]
@@ -349,8 +398,7 @@ class Looma:
             return rows
         wanted = query.strip().replace("https://huggingface.co/", "").strip("/").lower()
         return [m for m in rows if wanted in {str(m.get("id") or "").lower(),
-                                              str(m.get("weights") or "").lower(),
-                                              *(str(a).lower() for a in m.get("aliases") or [])}]
+                                              str(m.get("weights") or "").lower()}]
 
     @staticmethod
     def _chat_body(model: str, messages, params: dict) -> dict:
@@ -367,11 +415,8 @@ class Looma:
         пользователя) или список в формате OpenAI; прочее — как в OpenAI
         (`temperature`, `max_tokens`, …).
 
-        Рецепт автора со своим входом зовут полями вместо сообщений:
-        `looma.chat("anna/translate", input={"text": "…"})`.
-
         `build="looma/vllm"` закрепляет сборку модели: ответит только она (её
-        реплика поднимется по спросу). Без него отвечает любая сборка модели;
+        реплика поднимется по спросу). Без него площадка выбирает совместимую сборку,
         закреплять стоит, только когда нужно поведение именно этой сборки."""
         return self.chat_raw(model, messages, **params)["choices"][0]["message"]["content"]
 
@@ -412,18 +457,29 @@ class Looma:
 
     def image(self, model: str, prompt: str = "", *,
               images: Optional[Iterable[ImageInput]] = None,
-              n: int = 1, size: Optional[str] = None, **params) -> List[bytes]:
+              n: Optional[int] = None, size: Optional[str] = None, **params) -> List[bytes]:
         """Изображения PNG байтами. С `images` (файлы, байты, ссылки) — правка по
-        ним. Поля движка (`seed`, `num_inference_steps`, …) — как есть. Рецепту
-        автора со своим входом вместо промпта шлют `input={…}`."""
-        body = {"model": model, "prompt": prompt, "n": n, "response_format": "b64_json",
-                **params}
+        ним. Поля движка передаются как есть."""
+        method = model.startswith("methods/")
+        body = {"model": model, "prompt": prompt, **params}
+        if not method:
+            body.setdefault("response_format", "b64_json")
+        if n is not None or not method:
+            body["n"] = 1 if n is None else n
         if size:
             body["size"] = size
         path = "/v1/images/generations"
         if images:
             body["images"] = [_data_url(item) for item in images]
-            path = "/v1/images/edits"
+            if not method:
+                path = "/v1/images/edits"
+        if method:
+            row = next((m for m in self.models(model) if m["id"] == model), {})
+            if row.get("mode") == "job":
+                content = self.job_create("image", body).wait().content()
+                if not content.lstrip().startswith(b"{"):
+                    return [content]
+                return [base64.b64decode(item["b64_json"]) for item in json.loads(content)["data"]]
         answer = send_json("POST", self.url(path), body, key=self.key, timeout=CALL_TIMEOUT_S,
                            headers=self._headers())
         return [base64.b64decode(item["b64_json"]) for item in answer["data"]]
@@ -471,22 +527,49 @@ class Looma:
                            timeout=CALL_TIMEOUT_S, headers=self._headers())
         return answer["results"]
 
-    def video(self, model: str, prompt: str = "", *, seconds: float = 5, wait: bool = False,
+    def video(self, model: str, prompt: str = "", *, seconds: Optional[float] = None, wait: bool = False,
               **params) -> Video:
         """Задание на видео; `wait=True` — дождаться. Поля — как у
-        `POST /v1/videos` (`quality`, `size`, `seed`, `conditions`, …). Рецепту
-        автора со своим входом шлют `input={…}`."""
-        doc = send_json("POST", self.url("/v1/videos"),
-                        {"model": model, "prompt": prompt, "seconds": seconds, **params},
+        POST /v1/videos (quality, size, seed, conditions)."""
+        body = {"model": model, "prompt": prompt, **params}
+        if seconds is not None or not model.startswith("methods/"):
+            body["seconds"] = 5 if seconds is None else seconds
+        doc = send_json("POST", self.url("/v1/videos"), body,
                         key=self.key, headers=self._headers())
         job = Video(self, doc)
         return job.wait() if wait else job
+
+    def method(self, slug: str, name: str, version: int, body=None, *,
+               environment: str = "prod", content_type: str = "", retry_key: str = "",
+               parent_operation: str = "", max_price: int = 0) -> Answer:
+        """Вызвать опубликованный метод сервиса или свой метод на staging."""
+        outgoing = self._headers()
+        if isinstance(body, (bytes, bytearray)):
+            data = bytes(body)
+        else:
+            data = json.dumps({} if body is None else body, ensure_ascii=False).encode()
+            content_type = content_type or "application/json"
+        if type(max_price) is not int or not 0 <= max_price <= 10_000_000:
+            raise ValueError("max_price задаётся в целых копейках от 0 до 10000000")
+        if max_price:
+            outgoing["X-Looma-Max-Price"] = str(max_price)
+        parent_operation = parent_operation or _operation.get()
+        if parent_operation:
+            outgoing["X-Looma-Parent-Operation"] = parent_operation
+        if retry_key:
+            outgoing["Idempotency-Key"] = retry_key
+        if content_type:
+            outgoing["Content-Type"] = content_type
+        url = self.url(f"/v1/methods/{_q(slug)}/{_q(name)}/{_q(version)}"
+                       f"?environment={_q(environment)}")
+        return Answer(*request("POST", url, key=self.key, body=data, headers=outgoing,
+                               timeout=CALL_TIMEOUT_S))
 
     def run(self, model: str, path: str = "/", *, method: str = "POST", body=None,
             headers: Optional[dict] = None, wait: bool = True,
             build: str = "") -> Union[Answer, Job]:
         """Вызов своего API модели: он есть у любой модели на движке автора,
-        какие бы языки движок ни объявил, и у рецепта на ней. Запрос уходит
+        какие бы языки движок ни объявил, у каждого варианта. Запрос уходит
         службе как есть, ответ возвращается как есть. `model` — `автор/модель`,
         `path` — путь у службы со строкой запроса. `body`: байты, строка или
         объект (уйдёт JSON).
@@ -521,10 +604,9 @@ class Looma:
         return Answer(status, head, content)
 
     def job_create(self, kind: str, body: dict) -> Job:
-        """Задание любого вида (`POST /v1/jobs`): `image`, `video`, `run`,
-        `recipe`; ответ сразу, результат потом (`Job.wait`, `Job.content`)."""
+        """Создать задание. Получить результат можно через Job.wait и Job.content."""
         return Job(self, send_json("POST", self.url("/v1/jobs"), {"type": kind, "input": body},
-                                   key=self.key, timeout=120))
+                                   key=self.key, headers=self._headers(), timeout=120))
 
     def job(self, job_id: str) -> Job:
         """Задание по номеру: `run_…`, `cmp_…` и другие."""
@@ -532,16 +614,16 @@ class Looma:
 
     def jobs(self, kind: str = "", *, limit: int = 50) -> List[dict]:
         """Свои задания (`GET /v1/jobs`), свежие первыми. `kind` — вид задания:
-        `recipe` — вызовы черновиков рецептов (`cmp_…`), `run`, `image`,
+        `method` — методы, `run`, `image`,
         `video`; пусто — все."""
         query = urllib.parse.urlencode({**({"type": kind} if kind else {}),
                                         "limit": int(limit)})
-        return (get_json(self.url(f"/v1/jobs?{query}"), key=self.key) or {}).get("data") or []
+        _, _, data = request("GET", self.url(f"/v1/jobs?{query}"), key=self.key, headers=self._headers())
+        return (json.loads(data) if data else {}).get("data") or []
 
     def upload(self, path: Union[str, Path], *, purpose: str = "input") -> dict:
         """Положить файл в хранилище площадки (`/v1/files`): ответ с номером
-        `id`. Его прикладывают к вызову черновика (`recipes.call(files={имя:
-        id})`) и к заданиям; служба получает ссылку на файл."""
+        `id`. По этому номеру служба получит ссылку на файл."""
         path = Path(path)
         data = path.read_bytes()
         boundary = "looma" + uuid.uuid4().hex
@@ -619,6 +701,10 @@ class Apps:
                                body=archive, timeout=600.0,
                                headers={"Content-Type": "application/gzip"})
         return json.loads(body)
+
+    def release_methods(self, app: str, manifest: str) -> dict:
+        """Сохранить методы из looma.yaml как релиз в staging."""
+        return send_json("POST", self._url(app, "method-releases"), {"manifest": manifest}, key=self.looma.key)
 
     def releases(self, app: str) -> List[dict]:
         return self._get(app, "releases")["data"]
@@ -728,10 +814,9 @@ class Apps:
 class Entries:
     """Свои модели автора в каталоге — то, на чём стоят `looma model` и MCP.
 
-    Модель бывает: свои веса на движке площадки или движке автора (`repo`,
-    `weights`), модель каталога с адаптером LoRA (`base` и `adapter`). Системный
-    промпт и свой вход поверх модели, а также граф ComfyUI — рецепт (`Recipes`):
-    граф на наборах вне общей сборки или на своих узлах закрепляет сборку."""
+    Модель может работать без весов, на весах из репозитория или с адаптером LoRA.
+    Системный промпт и поля входа задают в методе сервиса.
+    """
 
     def __init__(self, looma: Looma) -> None:
         self.looma = looma
@@ -784,7 +869,7 @@ class Entries:
         return self._send("POST", self.looma.url("/api/models/check"), payload)
 
     def engines(self) -> dict:
-        """Движки площадки и поля их рецептов."""
+        """Движки площадки и параметры моделей."""
         return get_json(self.looma.url("/api/engines"), key=self.looma.key)
 
     def set_handle(self, handle: str) -> dict:
@@ -859,215 +944,16 @@ class Weights:
         return send_json("DELETE", self._url(ref), key=self.looma.key)
 
 
-def _recipe_file(value) -> dict:
-    """Файл рецепта-документа для запроса: путь или байты — base64 с типом,
-    `{"sha256": …}` файла прежней версии — как есть."""
-    if isinstance(value, dict):
-        return value
-    if isinstance(value, str) and value.startswith("sha256:"):
-        return {"sha256": value[len("sha256:"):]}
-    if isinstance(value, (bytes, bytearray)):
-        return {"base64": base64.b64encode(bytes(value)).decode()}
-    path = Path(value).expanduser()
-    media = mimetypes.guess_type(path.name)[0] or ""
-    return {"base64": base64.b64encode(path.read_bytes()).decode(),
-            **({"content_type": media} if media else {})}
-
-
-class Recipes:
-    """Записи рецептов каталога — то, на чём стоят `looma recipe` и MCP
-    `looma_recipe`.
-
-    Рецепт — задача поверх модели: настройка (`base`, `preset`), поля движка
-    автора (`engine`, `fields`) или граф ComfyUI (`graph`; его же сохраняет
-    редактор ComfyUI). Каждая правка даёт новую версию.
-
-    Рецепт-настройку зовут по имени, как модель (`Looma.chat(...,
-    model="автор/рецепт")`): своих реплик у него нет. У него надбавка к цене
-    модели (`update(price=…)`) и публикация (`publish`: после проверки
-    площадки его зовут все, содержимое скрыто). Граф ComfyUI с описанием
-    вызова (выход и входы) зовут по имени так же (`Looma.image`, `Looma.video`
-    или свой API `Looma.run("автор/граф", …)`): считают общие реплики ComfyUI
-    площадки, цена за вызов (`update(price={"price_call": копейки})`), время
-    карты автору в расходы. Открыть рецепт авторам (`open`) — другое: его видят
-    целиком и копируют. Рецепт полей публикуют моделью (`create_model`).
-
-    Каждая версия — черновик: автор зовёт её как `автор/рецепт@N`, свежую —
-    `автор/рецепт@черновик`. Черновик настройки зовут как модель
-    (`Looma.chat("anna/tone@2", …)`), черновик полей движка или графа —
-    заданием (`call`).
-
-    Рецепт-документ (`document`): JSON и файлы для движка автора, который
-    объявил блок `recipes` в looma-engine.yaml. Цель — модель на таком движке
-    (`base`) или сам движок без весов (`engine`). Площадка документ не
-    разбирает: передаёт его движку ссылкой в заголовках каждого вызова, а
-    движок проверяет при сохранении версии (`check`). Зовут по имени на любом
-    языке движка: `chat`, `image`, `video`, `embed`, `rerank`, `run`."""
-
-    def __init__(self, looma: Looma) -> None:
-        self.looma = looma
-
-    def _url(self, ref: str = "", tail: str = "") -> str:
-        path = f"/{urllib.parse.quote(ref.strip('/'), safe='/')}" if ref else ""
-        return self.looma.url(f"/api/recipes{path}{tail}")
-
-    def view(self) -> dict:
-        """`{"mine": […], "open": […], "handle"}`: свои рецепты и открытые других авторов."""
-        return get_json(self._url(), key=self.looma.key) or {}
-
-    def get(self, ref: str) -> dict:
-        return get_json(self._url(ref), key=self.looma.key)
-
-    def add(self, name: str, *, base: str = "", preset: Optional[dict] = None,
-            engine: str = "", fields: Optional[dict] = None, summary: str = "",
-            graph: Optional[dict] = None, description: str = "",
-            price: Optional[dict] = None, build: str = "", own: bool = False,
-            trial: bool = False, document=None, files: Optional[dict] = None,
-            weights: Optional[Iterable[str]] = None) -> dict:
-        """Завести рецепт или новую версию своего: настройка (`base`, `preset`,
-        по желанию надбавка `price` в копейках и закреплённая сборка модели
-        `build`), поля движка автора (`engine`, `fields`) или граф ComfyUI
-        (`graph` в API-формате и по желанию `description`, текст описания
-        `*.comfy.yaml`; `build` — сборка ComfyUI с наборами узлов вне общей
-        сборки, `own` — считать на своих узлах автора). `trial` — проба: версию
-        зовут черновиком, по имени рецепт отвечает последней сохранённой.
-
-        Рецепт-документ: `document` (любой JSON) с целью `base` (модель на
-        движке автора) или `engine` (`автор/движок` или `автор/движок@N`,
-        движок без весов), `files` (имя → путь, байты или `{"sha256": …}`
-        файла прежней версии) и `weights` (веса каталога `автор/веса@N`).
-        Отказ проверки движком приходит ошибкой с его словами: версия не
-        сохраняется."""
-        body: dict = {"name": name}
-        if trial:
-            body["trial"] = True
-        if document is not None:
-            body.update(kind="document", document=document,
-                        **({"model": base} if base else {"engine": engine}))
-            if files:
-                body["files"] = {key: _recipe_file(value) for key, value in files.items()}
-            if weights:
-                body["weights"] = list(weights)
-            base, engine = "", ""
-        if base:
-            body.update(kind="preset", base=base, preset=preset or {})
-            if build:
-                body["build"] = build
-        if engine:
-            body.update(kind="fields", engine=engine, fields=fields or {})
-        if graph is not None:
-            body.update(kind="graph", graph=graph)
-            if description:
-                body["description"] = description
-            if build:
-                body["build"] = build
-            if own:
-                body["own"] = True
-        if summary:
-            body["summary"] = summary
-        if price is not None:
-            body["price"] = price
-        return send_json("POST", self._url(), body, key=self.looma.key)
-
-    def update(self, ref: str, *, summary: Optional[str] = None,
-               price: Optional[dict] = None) -> dict:
-        """Описание и надбавка рецепта-настройки к цене модели (копейки в единицах
-        её рода; `{}` — без надбавки)."""
-        body: dict = {}
-        if summary is not None:
-            body["summary"] = summary
-        if price is not None:
-            body["price"] = price
-        return send_json("PATCH", self._url(ref), body, key=self.looma.key)
-
-    def document(self, ref: str) -> dict:
-        """Документ рецепта: `{ref, version, document, files, target, kinds, …}`;
-        `ref` может нести версию (`автор/рецепт@2`, `@черновик` — свежая своя)."""
-        name, _, version = ref.partition("@")
-        if version in ("черновик", "draft"):
-            version = ""
-        return get_json(self._url(name, "/document")
-                        + (f"?version={urllib.parse.quote(version)}" if version else ""),
-                        key=self.looma.key)
-
-    def check(self, ref: str) -> dict:
-        """Проверить версию своего рецепта-документа движком ещё раз:
-        `{state, text}`; state: passed, refused, unchecked, form."""
-        name, _, version = ref.partition("@")
-        return send_json("POST", self._url(name, "/check"),
-                         {"version": int(version)} if version.isdigit() else {},
-                         key=self.looma.key)
-
-    def graph(self, ref: str, *, editor: bool = False) -> dict:
-        """Граф рецепта ComfyUI: `{ref, version, graph, output?, inputs?, weights?}`;
-        `ref` может нести версию (`автор/рецепт@2`). `editor` — формат редактора."""
-        name, _, version = ref.partition("@")
-        query = "&".join(x for x in (f"version={version}" if version else "",
-                                     "format=editor" if editor else "") if x)
-        return get_json(self._url(name, "/graph") + (f"?{query}" if query else ""),
-                        key=self.looma.key)
-
-    def copy(self, ref: str, name: str = "") -> dict:
-        """Копия открытого рецепта у себя, с пометкой «основано на …»."""
-        return send_json("POST", self._url(ref, "/copy"), {"name": name} if name else {},
-                         key=self.looma.key)
-
-    def publish(self, ref: str) -> dict:
-        """Опубликовать рецепт-настройку: после проверки площадки его зовут все по
-        его цене. У опубликованного на проверку уходит свежая версия, а отвечает
-        прежняя до одобрения."""
-        return send_json("POST", self._url(ref, "/publish"), {}, key=self.looma.key)
-
-    def unpublish(self, ref: str) -> dict:
-        """Снять с публикации: снова зовёт только автор."""
-        return send_json("POST", self._url(ref, "/unpublish"), {}, key=self.looma.key)
-
-    def open(self, ref: str) -> dict:
-        """Открыть рецепт другим авторам: свежая версия идёт на проверку площадки,
-        после неё рецепт видят целиком и копируют."""
-        return send_json("POST", self._url(ref, "/open"), {}, key=self.looma.key)
-
-    def close(self, ref: str) -> dict:
-        """Закрыть рецепт для авторов: содержимое снова видит только автор."""
-        return send_json("POST", self._url(ref, "/close"), {}, key=self.looma.key)
-
-    def remove(self, ref: str, *, force: bool = False) -> dict:
-        """Убрать рецепт. По имени он больше не отвечает; модели из рецептов
-        полей работают дальше. Опубликованный — только с `force`: его зовут
-        клиенты."""
-        return send_json("DELETE", self._url(ref) + ("?force=true" if force else ""),
-                         key=self.looma.key)
-
-    def call(self, model: str, *, inputs: Optional[dict] = None,
-             files: Optional[Dict[str, str]] = None, wait: bool = True, poll_s: float = 2.0,
-             timeout_s: float = 3600.0) -> "Job":
-        """Вызов черновика рецепта полей движка автора или графа ComfyUI заданием
-        (`POST /v1/jobs`, `type: recipe`): `model` — `автор/рецепт@N` или
-        `автор/рецепт@черновик`; `inputs` — входы по именам (у графа пусто:
-        значения в самом графе); `files` — имя → номер файла из `Looma.upload`.
-        Считают общие реплики движка; ответ — `Job`: `.content()`, `.outputs`,
-        `.save_outputs()`, `.cancel()`. Время карты платит тот, кто зовёт."""
-        body = {"type": "recipe", "input": {"model": model, "inputs": inputs or {},
-                                            **({"files": files} if files else {})}}
-        job = Job(self.looma, send_json("POST", self.looma.url("/v1/jobs"), body,
-                                        key=self.looma.key, timeout=120))
-        return job.wait(poll_s=poll_s, timeout_s=timeout_s) if wait else job
-
-    def create_model(self, ref: str, name: str, **more) -> dict:
-        """Своя модель из своего рецепта полей: `POST /api/services` с `recipe`.
-        Настройку и граф ComfyUI моделью не делают: их зовут по имени."""
-        return send_json("POST", self.looma.url("/api/services"),
-                         {"recipe": ref, "name": name, **more}, key=self.looma.key)
 
 
 class Builds:
     """Сборки: движок конкретной версии с набором расширений, у неё автор,
     описание и карты, на которых она работает.
 
-    Модель это веса и сборка; у одной модели может быть несколько сборок
-    (FreeToken на V100, vLLM на 4090 и A30). Обычный вызов идёт на реплику
-    любой из них, площадка выбирает сама. Закрепить сборку (`build=` в вызове,
-    `build:` в шаге `gpu:` манифеста, `build` у рецепта) нужно, только когда
+    У модели с весами или без них может быть несколько сборок. Из списка
+    automatic_builds площадка выбирает совместимое исполнение для каждого
+    запроса. Закрепить сборку (`build=` в вызове,
+    `build:` в шаге `gpu:` манифеста) нужно, только когда
     сервису важно поведение именно этой сборки: тогда отвечает только она, а
     закрепление может стоить надбавку её автора.
 
@@ -1110,8 +996,8 @@ class Builds:
                          body, key=self.looma.key)
 
     def attach(self, model: str, build: str, *, own: bool = False, name: str = "") -> dict:
-        """Присоединить сборку, прошедшую ревью, к модели: обычные вызовы модели
-        пойдут и на её реплики. `own=True` — своя сборка на своих узлах: она
+        """Присоединить сборку к модели. Допуск к автоматическому выбору
+        определяет владелец модели. `own=True` — своя сборка на своих узлах: она
         отвечает только вам и вашим сервисам и зовётся `автор/name`."""
         body: dict = {"model": model, "build": build}
         if own:
@@ -1145,10 +1031,9 @@ class Access:
 
 
 class Comfy:
-    """Граф ComfyUI: разбор, наборы узлов, граф вызова черновика, редактор. Сам
-    граф — рецепт (`Recipes.add(graph=…, description=…)`) на модели ComfyUI
-    площадки; его черновик зовут `Recipes.call`, веса графа — записи весов
-    (`Looma.weights`)."""
+    """Граф ComfyUI сохраняется в редакторе и вызывается методом сервиса.
+    Веса графа доступны через Looma.weights.
+    """
 
     def __init__(self, looma: Looma) -> None:
         self.looma = looma
@@ -1171,8 +1056,7 @@ class Comfy:
     def job_graph(self, job_id: str) -> dict:
         """Граф вызова черновика (`cmp_…`), как его прислали (из редактора, kit,
         API): из него делают описание вызова — `looma comfy inspect cmp_…
-        --write имя.comfy.yaml`, потом `looma recipe add имя --from
-        имя.comfy.yaml`."""
+        --write имя.comfy.yaml`. Новый граф сохраняют в редакторе."""
         return get_json(self.looma.url(f"/v1/jobs/{_q(job_id)}/graph"), key=self.looma.key)
 
     # ----------------------------------------------- редактор
@@ -1309,5 +1193,5 @@ class Nodes:
         return json.loads(body) if body else {}
 
 
-__all__ = ["Answer", "Apps", "Builds", "Engines", "Entries", "Job", "Looma", "Nodes", "Recipes",
+__all__ = ["Answer", "Apps", "Builds", "Engines", "Entries", "Job", "Looma", "Nodes",
            "Video", "Weights", "client_of"]

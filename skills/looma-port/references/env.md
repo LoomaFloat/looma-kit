@@ -11,7 +11,7 @@
 | `PORT` | порт веб-процесса, тот, что в `processes.web.port` |
 | `DATABASE_URL` | Postgres, если есть `data.postgres` |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL_S3`, `AWS_REGION`, `AWS_DEFAULT_REGION`, `LOOMA_BUCKET` | бакет, если есть `data.bucket` |
-| `LOOMA_APP_TOKEN`, `LOOMA_API_URL` | токен и адрес API для вызовов моделей и учёта; адрес уже оканчивается на `/v1` |
+| `LOOMA_APP_TOKEN`, `LOOMA_API_URL` | токен развёртывания и адрес API для вызовов моделей и учёта. У prod и staging свои токены и модели из соответствующего релиза. Адрес уже оканчивается на `/v1` |
 | `LOOMA_APP`, `LOOMA_APP_ID`, `LOOMA_APP_URL` | имя, номер и адрес сервиса |
 | `LOOMA_ENVIRONMENT` | `prod`, `staging` или `dev` в `looma dev` |
 | `LOOMA_RELEASE`, `LOOMA_PROCESS`, `LOOMA_INSTANCE` | номер релиза, имя процесса, номер экземпляра |

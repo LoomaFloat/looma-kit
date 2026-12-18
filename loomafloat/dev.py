@@ -470,6 +470,9 @@ def prepare(looma: Looma, root: Path, *, docker_mode: bool, with_data: bool,
     """Всё до запуска процессов: токен, данные, секреты, образ."""
     dev = session(looma, root, say=say)
     manifest = dev["manifest"]
+    if not manifest["processes"]:
+        dev.update(docker=False, data={}, secrets={})
+        return dev
     if manifest["runtime"]["kind"] == "docker" and not docker_mode:
         say("runtime docker: процессы запускаются в образе (как с --docker)")
         docker_mode = True
@@ -540,6 +543,9 @@ def up(looma: Looma, root: Path, *, docker_mode: bool = False, with_data: bool =
     chosen = only or steady
     for line in summary(dev):
         say(line)
+    if not chosen and dev["manifest"].get("methods") and not steady:
+        say("Методы объявлены. Для проверки развёрнутого релиза укажите окружение staging.")
+        return 0
     if not chosen:
         say("постоянных процессов нет; процесс по расписанию запускается командой `looma dev run <процесс>`")
         return 0
@@ -568,6 +574,8 @@ def env_lines(looma: Looma, root: Path, process: Optional[str] = None, *,
               with_data: bool = True, say: Say = print) -> List[str]:
     dev = prepare(looma, root, docker_mode=False, with_data=with_data, say=say)
     processes = dev["manifest"]["processes"]
+    if not processes:
+        raise DevError("в релизе только методы, окружение процесса отсутствует")
     process = process or next((n for n, p in processes.items() if p.get("kind") == "web"),
                               next(iter(processes)))
     if process not in processes:

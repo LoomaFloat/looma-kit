@@ -4,7 +4,7 @@ description: Перенос проекта на площадку Looma Float (lo
 license: MIT
 compatibility: Нужны Python 3.10+, терминал и CLI looma (github.com/LoomaFloat/looma-kit). Без CLI работают только оценка и план.
 metadata:
-  version: "0.12.0"
+  version: "0.15.1"
   homepage: "https://github.com/LoomaFloat/looma-kit"
 ---
 
@@ -179,9 +179,9 @@ port sync` принесёт новые правки исходника слия�
 | `listen`, порт, процессы, манифест | [Манифест looma.yaml](references/manifest.md) |
 | `sqlite`, `mysql`, `mongo`, `redis`, `broker`, `local-files`, `s3`, `postgres` | [Данные](references/data.md) |
 | `local-llm-server`, `cuda`, `heavy-ml`, `speech`, `external-llm-api`, `weights` | [Модели](references/models.md); своё вычисление на карте: skill `looma-engine` |
-| Python: Flask, FastAPI, Django и др. | [Рецепты для Python](references/recipes-python.md) |
-| Node.js: Express, Next.js и др. | [Рецепты для Node.js](references/recipes-node.md) |
-| Dockerfile, docker-compose, другие языки | [Dockerfile и docker-compose](references/recipes-docker.md) |
+| Python: Flask, FastAPI, Django и др. | [Перенос на Python](references/port-python.md) |
+| Node.js: Express, Next.js и др. | [Перенос на Node.js](references/port-node.md) |
+| Dockerfile, docker-compose, другие языки | [Dockerfile и docker-compose](references/port-docker.md) |
 | WebSocket, протоколы, пределы | [Площадка: что даёт и чего не умеет](references/platform.md) |
 | переменные окружения, занятые имена секретов | [Переменные окружения](references/env.md) |
 
@@ -204,6 +204,11 @@ looma validate <папка проекта>/.looma/project
 Процесс долгий, его останавливают Ctrl+C.
 
 ## Шаг 6. Релиз на staging и проверка
+
+Если у сервиса только методы, после `looma deploy` проверь каждый через
+`looma method SLUG ИМЯ ВЕРСИЯ --env staging --data '{}'`. Подставь поля из
+`input` или передай файл через `--file`. У такого сервиса нет веб-адреса.
+Для веб-процесса порядок следующий.
 
 ```bash
 looma deploy <папка проекта>/.looma/project

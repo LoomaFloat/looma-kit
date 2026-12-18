@@ -9,14 +9,8 @@
   целиком или потоком событий. В ответе обязательно `usage`: по нему идёт
   учёт вызовов. В потоке `usage` едет в последнем событии перед `[DONE]`;
 - имя модели приходит в `LOOMA_MODEL_ID`, веса (если запись их называет) в
-  `LOOMA_MODEL`, поля рецепта одним JSON в `LOOMA_ENGINE_OPTIONS`, пакеты
+  `LOOMA_MODEL`, параметры запуска одним JSON в `LOOMA_ENGINE_OPTIONS`, пакеты
   расширений списком в `LOOMA_EXTENSIONS`;
-- черновик рецепта полей (`runs: true` в манифесте): `POST /v1/runs` с JSON
-  `{"recipe": поля, "inputs": входы}`. Поля уже проверены площадкой по схеме
-  `fields`. Ответ любой: он и есть результат вызова черновика. Долгое вычисление
-  отвечает 202 с адресом в `Location` и потом готовым ответом по нему.
-
-    LOOMA_SERVE_PORT=8000 python -m echo_engine.server
 """
 
 from __future__ import annotations
@@ -50,7 +44,7 @@ def tokens(text: str) -> int:
 
 
 def echo(said: str, options: dict) -> str:
-    """Ответ по полям рецепта: из модели или из вызова черновика."""
+    """Ответ с параметрами модели."""
     text = " ".join([said] * int(options.get("repeat") or 1))
     if options.get("tone") == "loud":
         text = text.upper()
@@ -91,9 +85,6 @@ class Handler(BaseHTTPRequestHandler):
             self._json(404, {"error": {"message": "нет такого адреса"}})
 
     def do_POST(self) -> None:                    # noqa: N802
-        if self.path == "/v1/runs":
-            self.run()
-            return
         if self.path != "/v1/chat/completions":
             self._json(404, {"error": {"message": "нет такого адреса"}})
             return
@@ -131,22 +122,6 @@ class Handler(BaseHTTPRequestHandler):
         self._chunk(f"data: {json.dumps(last, ensure_ascii=False)}\n\n")
         self._chunk("data: [DONE]\n\n")
         self._chunk("")
-
-
-    def run(self) -> None:
-        """Прогон: рецепт и входы пришли в запросе, ответ сразу."""
-        try:
-            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
-            recipe, inputs = dict(body.get("recipe") or {}), dict(body.get("inputs") or {})
-        except (ValueError, TypeError, AttributeError):
-            self._json(400, {"error": {"message": "нужен JSON с полями recipe и inputs"}})
-            return
-        said = inputs.get("text")
-        if not isinstance(said, str):
-            self._json(400, {"error": {"message": "нужен вход text: строка"}})
-            return
-        self._json(200, {"output": echo(said, recipe), "recipe": recipe,
-                         "job": self.headers.get("X-Looma-Job", "")})
 
 
 def main() -> None:

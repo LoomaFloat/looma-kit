@@ -462,7 +462,7 @@ def test_версия_движка_и_сборка_показывают_топо
 
 def test_модель_на_движке_с_топологией_показывает_её():
     entry = {"id": 1, "label": "anna/pipe", "status": "running", "min_replicas": 0,
-             "max_replicas": 2, "replicas": [], "recipe": {"engine": "anna/layers",
+             "max_replicas": 2, "replicas": [], "launch_spec": {"engine": "anna/layers",
                                                           "engine_version": 2},
              "topology": {"ranks": {"min": 2, "max": 4}, "cards": 1, "weights": "split"}}
     lines = cli._model_lines(entry)

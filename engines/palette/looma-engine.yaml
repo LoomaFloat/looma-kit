@@ -1,0 +1,11 @@
+name: palette
+title: Палитра из пакета
+text: Читает палитру из файла релиза и рисует цветные полосы.
+kinds: [image]
+environment:
+  python: {}
+command: [python, -m, palette_engine.server]
+weights: none
+requires:
+  device: [cpu, cuda, mps]
+  ram_gib: 1

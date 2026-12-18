@@ -142,25 +142,16 @@ def make_handler(state: State):
                 if not state.handle:
                     return self._error(409, "сначала задайте имя автора: записи зовутся "
                                             "`автор/запись`")
-                if doc.get("preset") is not None:
-                    return self._error(409, "настройка поверх модели теперь рецепт: его заводят "
-                                            "командой looma recipe add <имя> --base … --preset …")
                 if doc.get("graph") is not None or doc.get("engine") == "comfyui":
-                    # Граф ComfyUI нигде не модель (часть 5 очистки): отказ любому.
-                    return self._error(409, "граф ComfyUI заводят рецептом: looma recipe add "
-                                            "<имя> --from описание.comfy.yaml")
-                picked = (state.__dict__.get("recipes") or {}).get(str(doc.get("recipe") or ""))
-                if picked and picked.get("kind") == "preset":
-                    return self._error(409, f"{picked['ref']} — рецепт-настройка: моделью его "
-                                            f"делать не нужно, его зовут по имени {picked['ref']}")
-                recipe = {k: v for k, v in doc.items() if k not in (
-                    "name", "summary", "base", "preset", "min_replicas", "max_replicas",
+                    return self._error(409, "Сохраните граф как метод сервиса в редакторе")
+                launch_spec = {k: v for k, v in doc.items() if k not in (
+                    "name", "summary", "min_replicas", "max_replicas",
                     "contours")}
                 if doc.get("adapter"):
-                    recipe = {"repo": "Qwen/Qwen3-0.6B", "adapter": "adp-1"}
+                    launch_spec = {"repo": "Qwen/Qwen3-0.6B", "adapter": "adp-1"}
                 # Ответ модели без `form` и `base_id` (часть 3 очистки).
                 entry = {"id": len(state.entries) + 1, "label": f"{state.handle}/{doc['name']}",
-                         "recipe": recipe, "status": "cold", "replicas": [],
+                         "launch_spec": launch_spec, "status": "cold", "replicas": [],
                          "min_replicas": doc.get("min_replicas", 0),
                          "max_replicas": doc.get("max_replicas", 1), "price": {},
                          "summary": doc.get("summary", ""), "visibility": "private",
@@ -180,10 +171,8 @@ def make_handler(state: State):
             elif parts[1:] == ["unpublish"]:
                 entry.update(review="", visibility="private")
             else:
-                if "preset" in doc:
-                    return self._error(400, "preset есть только у рецепта-настройки")
                 if "graph" in doc or "description" in doc:
-                    return self._error(400, "граф ComfyUI не модель: правят рецепт-граф")
+                    return self._error(400, "Сохраните граф как метод сервиса в редакторе")
                 entry.update({k: v for k, v in doc.items() if k in (
                     "price", "summary", "min_replicas", "max_replicas")})
                 if "contours" in doc:
@@ -347,14 +336,6 @@ def make_handler(state: State):
                               headers={"X-Looma-Units": "3"})
 
         def _dispatch(self, method, path, query, body):
-            if path == "/v1/runs" or path.startswith(("/v1/runs/", "/api/comfyui/runs")):
-                # Прежние адреса убраны с kit 0.10.0: площадка отвечает 410 с
-                # подсказкой обновить kit.
-                state.gone = getattr(state, "gone", []) + [(method, path)]
-                return self._send(410, {"error": {
-                    "message": "прежний адрес убран: обновите kit (uv tool install --force "
-                               "\"git+https://github.com/LoomaFloat/looma-kit\")",
-                    "type": "gone"}})
             if path == "/api/nodes" or path.startswith("/api/nodes/"):
                 return self._nodes(method, path, body)
             if path.startswith("/v1/jobs/cmp_"):
@@ -492,11 +473,9 @@ def make_handler(state: State):
                 return self._send(200, {"url": "https://comfyui.apps.example.ru/"})
             if path == "/api/weights" or path.startswith("/api/weights/"):
                 return self._weights(method, path, body)
-            if path == "/api/recipes" or path.startswith("/api/recipes/"):
-                return self._recipes(method, path, body)
             if path == "/api/market/consents" or path.startswith("/api/market/consents/"):
                 consents = state.__dict__.setdefault("consents", {7: {
-                    "id": 7, "slug": "curator", "app": "curator", "title": "Куратор рецептов",
+                    "id": 7, "slug": "curator", "app": "curator", "title": "Куратор моделей",
                     "rights": [{"name": "catalog.draft", "title": "Заводить черновики"}],
                     "granted_at": 1795600000, "last_used_at": None}})
                 if method == "GET":
@@ -511,48 +490,11 @@ def make_handler(state: State):
                 uploads.append(body)
                 return self._send(200, {"id": f"file-{len(uploads)}", "object": "file",
                                         "bytes": len(body), "status": "ready"})
-            if path == "/v1/jobs" and method == "POST":
-                doc = json.loads(body)
-                if doc.get("type") != "recipe":
-                    return self._error(400, "type: recipe")
-                given = doc.get("input") or {}
-                model = str(given.get("model") or "")
-                ref, _, selector = model.partition("@")
-                item = (state.__dict__.get("recipes") or {}).get(ref)
-                if item is None or not selector:
-                    return self._error(404, f"{model!r} сейчас никто не обслуживает")
-                number = item["version"] if selector in ("черновик", "draft") else int(selector)
-                runs = state.__dict__.setdefault("computes", {})
-                state.drafts = getattr(state, "drafts", []) + [given]
-                if item.get("kind") == "graph":
-                    # Черновик графа: общие реплики ComfyUI, ход по узлам, выходы
-                    # файлами; граф вызова отдаёт `/v1/jobs/{id}/graph`.
-                    run_id = f"cmp_{len(runs) + 1:024d}"
-                    state.__dict__.setdefault("run_graphs", {})[run_id] = item["graph"]
-                    runs[run_id] = {"id": run_id, "object": "job", "type": "recipe",
-                                    "comfy": True, "status": "queued", "progress": None,
-                                    "created_at": len(runs) + 1, "started_at": None,
-                                    "finished_at": None, "error": "", "result": None,
-                                    "polls": 0, "body": given,
-                                    "detail": {"engine": "looma/comfyui", "engine_version": 0,
-                                               "recipe_ref": f"{ref}@{number}",
-                                               "graph": "sha256:" + "a" * 64,
-                                               "files": sorted(given.get("files") or {})}}
-                    return self._send(200, self._public(runs[run_id]))
-                run_id = f"cmp_{len(runs) + 1}"
-                runs[run_id] = {"id": run_id, "object": "job", "type": "recipe",
-                                "status": "queued", "progress": None,
-                                "created_at": len(runs) + 1,
-                                "error": "", "result": None, "polls": 0, "body": given,
-                                "detail": {"engine": item.get("on"), "engine_version": 2,
-                                           "recipe_ref": f"{ref}@{number}"}}
-                return self._send(200, self._public(runs[run_id]))
             if path == "/v1/jobs" and method == "GET":
-                # Свои задания; `type=recipe` — черновики рецептов, свежие первыми.
                 state.job_lists = getattr(state, "job_lists", []) + [dict(query)]
                 runs = state.__dict__.setdefault("computes", {})
                 kind = query.get("type", "")
-                rows = [self._public(r) for r in runs.values()] if kind in ("", "recipe") else []
+                rows = [self._public(r) for r in runs.values()] if kind in ("", "run") else []
                 rows.sort(key=lambda r: r.get("created_at") or 0, reverse=True)
                 return self._send(200, {"object": "list",
                                         "data": rows[:int(query.get("limit") or 50)]})
@@ -593,7 +535,7 @@ def make_handler(state: State):
                         "weights": {"gib": 6.5, "files": 1},
                         "model": {"kind": "image", "comfyui": "0.46.0", "weights_gib": 6.5,
                                   "vram_gib": 10.4, "weights": []},
-                        "recipe": {"engine": "comfyui", "kind": "image"}})
+                        "launch_spec": {"engine": "comfyui", "kind": "image"}})
                 if "/" in doc.get("engine", ""):
                     ranks = getattr(state, "check_ranks", None)
                     if ranks is not None:
@@ -862,138 +804,6 @@ def make_handler(state: State):
                             "instance": 0, "release": app["prod_release"], "state": "running",
                             "restarts": 0, "last_exit": ""})
             return out
-
-        def _recipes(self, method, path, body):
-            """Рецепты: `/api/recipes` как у оркестратора. Открытый рецепт Боба
-            есть всегда; открыть свой авторам (`open`) и опубликовать для вызовов
-            (`publish`) — проверка площадки (pending). Рецепт-настройку зовут по
-            имени: `call` с надбавкой и публикацией."""
-            mine = state.__dict__.setdefault("recipes", {})
-            bob = {"ref": "bob/tone", "name": "tone", "author": "bob", "kind": "preset",
-                   "on": "chat-model", "base": "chat-model", "base_kind": "text",
-                   "preset": {"system": "Громко"},
-                   "summary": "Громкий тон", "visibility": "public", "status": "approved",
-                   "version": 1, "mine": False, "models": [], "used_by": 3,
-                   "call": {"label": "bob/tone", "callable": True, "price": {},
-                            "public": True, "units": ["price_in", "price_out"]}}
-
-            def call_of(item, **more):
-                graph = item["kind"] == "graph"
-                return {"label": item["ref"], "callable": item["kind"] in ("preset", "graph"),
-                        "price": {}, "public": False,
-                        "units": ["price_call"] if graph else ["price_in", "price_out"],
-                        "kind": "image" if graph else item.get("base_kind") or "",
-                        "review": "", "review_note": "", "live_version": item["version"],
-                        "pending_version": None, **(item.get("call") or {}), **more}
-            parts = [p for p in path.split("/") if p][2:]
-            ref = "/".join(parts[:2])
-            tail = parts[2] if len(parts) > 2 else ""
-            doc = json.loads(body) if body else {}
-            if not parts:
-                if method == "GET":
-                    return self._send(200, {"mine": list(mine.values()), "open": [bob],
-                                            "handle": state.handle})
-                if not state.handle:
-                    return self._error(409, "сначала задайте имя автора")
-                full = f"{state.handle}/{doc['name']}"
-                before = mine.get(full)
-                if doc.get("kind") == "document":
-                    # Рецепт-документ: движок проверяет его при сохранении;
-                    # отказ движка — версия не сохраняется (задание «рецепты и
-                    # языки», Д4).
-                    state.documents = getattr(state, "documents", []) + [doc]
-                    if (doc.get("document") or {}).get("bad"):
-                        return self._error(422, "движок отклонил рецепт: палитра пуста. "
-                                                "Версия не сохранена")
-                    version = (before["version"] + 1) if before else 1
-                    engine_target = bool(doc.get("engine"))
-                    mine[full] = {"ref": full, "name": doc["name"], "author": state.handle,
-                                  "kind": "document", "on": doc.get("model") or doc.get("engine"),
-                                  "base": doc.get("model"), "engine": doc.get("engine") or
-                                  "bob/painter", "target": "engine" if engine_target else "model",
-                                  "kinds": ["image", "embedding", "api"],
-                                  "files": {name: {"sha256": "a" * 64, "bytes": 3,
-                                                   "content_type": "text/plain"}
-                                            for name in doc.get("files") or {}},
-                                  "summary": doc.get("summary", ""), "visibility": "private",
-                                  "status": "draft", "mine": True, "models": [], "used_by": 0,
-                                  "version": version, "document": doc["document"],
-                                  "check": {"state": "passed", "text": ""}}
-                    mine[full]["call"] = call_of(mine[full], callable=True)
-                    return self._send(200, {**mine[full], "versions": [
-                        {"number": version, "status": "draft", "note": "", "created_at": 1,
-                         "check": mine[full]["check"]}]})
-                content = (doc.get("preset") if doc.get("kind") == "preset"
-                           else doc.get("graph") if doc.get("kind") == "graph"
-                           else doc.get("fields"))
-                same = before and (before.get("preset") if before["kind"] == "preset"
-                                   else before.get("fields")) == content
-                mine[full] = {**(before or {}), "ref": full, "name": doc["name"],
-                              "author": state.handle, "kind": doc.get("kind"),
-                              "on": doc.get("base") or doc.get("engine") or (
-                                  "comfyui" if doc.get("kind") == "graph" else None),
-                              **({"output": {"node": "9"}} if "output:" in str(
-                                  doc.get("description") or "") else {}),
-                              "base_kind": "text" if doc.get("base") else None,
-                              doc.get("kind"): content, "summary": doc.get("summary", ""),
-                              # Граф на своей сборке и своих узлах (шаг 5).
-                              **{k: doc[k] for k in ("build", "own")
-                                 if doc.get(k) and doc.get("kind") == "graph"},
-                              "visibility": (before or {}).get("visibility", "private"),
-                              "status": "draft", "mine": True, "models": [], "used_by": 0,
-                              "version": (before["version"] if same else before["version"] + 1)
-                              if before else 1}
-                item = mine[full]
-                public = (item.get("call") or {}).get("public")
-                item["call"] = call_of(item, **({"price": doc["price"]} if "price" in doc
-                                                else {}),
-                                       **({} if public else {"live_version": item["version"]}))
-                return self._send(200, mine[full])
-            if ref == "bob/tone":
-                if tail == "copy":
-                    full = f"{state.handle}/{doc.get('name') or 'tone'}"
-                    mine[full] = {**bob, "ref": full, "author": state.handle, "mine": True,
-                                  "visibility": "private", "status": "draft",
-                                  "based_on": {"ref": "bob/tone", "version": 1}}
-                    mine[full]["call"] = call_of(mine[full], public=False, label=full)
-                    return self._send(200, mine[full])
-                return self._send(200, bob)
-            item = mine.get(ref)
-            if item is None:
-                return self._error(404, f"рецепта {ref} у вас нет")
-            if tail == "document":
-                return self._send(200, {"ref": ref, "version": item["version"],
-                                        **{k: item.get(k) for k in ("target", "kinds", "files",
-                                                                    "base", "engine")},
-                                        "document": item.get("document")})
-            if tail == "check":
-                state.rechecks = getattr(state, "rechecks", []) + [doc]
-                return self._send(200, {"ref": ref, "version": doc.get("version") or
-                                        item["version"], "state": "unchecked",
-                                        "text": "реплика не поднялась за 60 с"})
-            if tail == "open":
-                item["status"] = "pending"
-            elif tail == "close":
-                item.update(visibility="private", status="draft")
-            elif tail == "publish":
-                if item["kind"] == "fields":
-                    return self._error(409, f"{ref} — рецепт вида {item['kind']}: его публикуют "
-                                            "моделью из него")
-                item["call"] = call_of(item, review="pending",
-                                       pending_version=item["version"])
-            elif tail == "unpublish":
-                item["call"] = call_of(item, public=False, review="", pending_version=None)
-            elif method == "PATCH":
-                if "price" in doc:
-                    item["call"] = call_of(item, price=doc["price"])
-                if doc.get("summary"):
-                    item["summary"] = doc["summary"]
-            elif method == "DELETE":
-                mine.pop(ref)
-                return self._send(200, {"ref": ref, "removed": True, "used_by": 0})
-            return self._send(200, {**item, "versions": [
-                {"number": item["version"], "status": item["status"], "note": "",
-                 "created_at": 1}]})
 
         def _weights(self, method, path, body):
             """Записи весов: `/api/weights` как у оркестратора. Коммит — `c…`,

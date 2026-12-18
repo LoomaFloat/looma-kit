@@ -8,6 +8,8 @@
 каталоге на витрине [market.loomafloat.ru](https://market.loomafloat.ru); код на видеокарте
 становится движком, который работает на своих узлах автора без ревью и в сети после ревью.
 
+Для сервиса из одного метода используйте `looma init route -t method`. Впишите в `looma.yaml` имя модели и путь её API. Шаблон не требует веб-сервера. [Описание метода и зависимостей](skills/looma-port/references/manifest.md#сервис-из-одного-метода).
+
 Внутри:
 
 | Что | Зачем |
@@ -19,7 +21,7 @@
 | CLI **`looma`** | все действия из терминала; на нём работают все skills. Справка: [docs/cli.md](docs/cli.md) |
 | MCP-сервер **`looma mcp`** | те же действия инструментами для агента. Список и правила: [docs/mcp.md](docs/mcp.md) |
 | SDK **`loomafloat`** | вызовы моделей Looma Float из кода на Python, без зависимостей. Справка: [docs/sdk.md](docs/sdk.md) |
-| примеры **`examples/`** | код пяти сервисов из каталога: ассистент, студия изображений, видеостудия, раскадровка и учебный куратор рецептов (вход через Looma с правами). Первые три ещё и шаблоны `looma init -t`. Список: [examples/README.md](examples/README.md) |
+| примеры **`examples/`** | код пяти сервисов из каталога: ассистент, студия изображений, видеостудия, раскадровка и учебный куратор моделей (вход через Looma с правами). Первые три ещё и шаблоны `looma init -t`. Список: [examples/README.md](examples/README.md) |
 
 Skills сделаны в открытом формате [Agent Skills](https://agentskills.io): их читают
 Claude Code, Cursor, OpenAI Codex, GitHub Copilot, Gemini CLI и другие агенты.
@@ -381,8 +383,7 @@ python3 skills/looma-port/scripts/assess.py path/to/project   # без уста�
 | `looma assess [папка]` | оценка проекта для переноса; ключ не нужен |
 | `looma validate [папка]` | проверка `looma.yaml` и проекта без релиза |
 | `looma models` | модели каталога: имя, тип, отвечает или спит |
-| `looma model …` | свои модели в каталоге: веса, адаптер; граф ComfyUI рецептом (`looma recipe`); [Свои модели](docs/own-models.md) |
-| `looma recipe …` | рецепты: настройку, документ для движка автора и граф ComfyUI зовут по имени, у них надбавка и публикация; черновики `автор/рецепт@N`; [Рецепты](docs/recipes.md) |
+| `looma model …` | свои модели, варианты исполнения, настройки и адаптеры |
 | `looma build …` | сборки: движок с расширениями, закрепить, присоединить к модели, свой код на ревью; [Сборки](docs/builds.md) |
 | `looma engine …` | свои движки и расширения на любом языке, в окружении `python`, `none` или своём образе: запуск у себя (`run`), из папки на свои узлы без ревью (`try`) или на ревью площадки (`submit`), код одобренных движков (`code`); [Свой движок](docs/engines.md) |
 | `looma deploy [папка]` | релиз на staging, с `--promote` сразу и на prod |
@@ -430,13 +431,13 @@ looma-kit/
 ├── .github/workflows/       тесты и сборка пакета; zip каждого skill к выпуску
 ├── skills/
 │   ├── looma/               SKILL.md, references/: что перед тобой и что даст площадка
-│   ├── looma-port/          SKILL.md, references/: манифест, площадка, рецепты переноса;
+│   ├── looma-port/          SKILL.md, references/: манифест, площадка, примеры переноса;
 │   │                        scripts/assess.py
 │   ├── looma-apps/          SKILL.md
 │   └── looma-engine/        SKILL.md, references/: договор движка, каркасы, переделка кода
 ├── loomafloat/              CLI, SDK и MCP-сервер (пакет Python);
 │                            templates/: шаблоны без примера (hello)
-├── docs/                    справка: cli.md, sdk.md, mcp.md, own-models.md, recipes.md,
+├── docs/                    справка: cli.md, sdk.md, mcp.md, own-models.md, methods.md,
 │                            builds.md, engines.md
 ├── examples/                код пяти сервисов из каталога; assistant, image-studio и
 │                            video-studio сборка кладёт в пакет шаблонами `looma init`
