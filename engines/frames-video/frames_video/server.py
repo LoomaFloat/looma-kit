@@ -34,6 +34,7 @@ OPTIONS = json.loads(os.environ.get("LOOMA_ENGINE_OPTIONS") or "{}")
 FPS = max(6, min(30, int(OPTIONS.get("fps") or 24)))
 MAX_SECONDS = 10
 MAX_SIDE = 1280
+CAPABILITIES = {"video": {"tasks": ["frames"], "inputs": [], "limits": {"seconds": MAX_SECONDS}}}
 
 
 def size_of(value) -> tuple:
@@ -116,7 +117,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:                     # noqa: N802
         if urlsplit(self.path).path == "/health":
-            self._json(200, {"status": "ok", "model": MODEL_ID})
+            self._json(200, {"status": "ok", "model": MODEL_ID, "capabilities": CAPABILITIES})
         else:
             self._error(404, "нет такого адреса")
 
@@ -132,6 +133,9 @@ class Handler(BaseHTTPRequestHandler):
             seed = int(body.get("seed") or 0)
         except (ValueError, TypeError, AttributeError) as exc:
             self._error(400, str(exc) if "size" in str(exc) else "нужен JSON с полем prompt")
+            return
+        if str(body.get("task") or "frames").strip().lower() != "frames" or body.get("conditions"):
+            self._error(400, "Поддерживается только задача frames без входных медиа")
             return
         if not prompt:
             self._error(400, "нужно поле prompt")

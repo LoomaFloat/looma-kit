@@ -5,6 +5,11 @@ name: frames-video
 title: Ролик из кадров
 text: Собирает короткий ролик по промпту из нарисованных кадров. Образец движка на языке видео, без весов.
 kinds: [video]
+capabilities:
+  video:
+    tasks: [frames]
+    inputs: []
+    limits: {seconds: 10}
 environment:
   python:
     requirements: requirements.txt

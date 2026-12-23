@@ -163,6 +163,11 @@ def test_mini_embed_answers_embeddings_and_rerank(embedder):
 def test_frames_video_answers_with_a_file(served, tmp_path):
     assert "kinds: [video]" in _manifest("frames-video")
     engine = served("frames-video", "frames_video", {"fps": 10})
+    health = json.loads(_call(engine, "GET", "/health")[2])
+    assert health["capabilities"] == {"video": {"tasks": ["frames"], "inputs": [],
+                                               "limits": {"seconds": 10}}}
+    for unsupported in ({"task": "edit"}, {"conditions": [{"type": "image"}]}):
+        assert _call(engine, "POST", "/v1/videos", {"prompt": "x", **unsupported})[0] == 400
     got = {}
 
     def encode(path, width, height, pictures):
