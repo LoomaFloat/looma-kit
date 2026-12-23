@@ -458,7 +458,7 @@ TOOLS = [
                     "«Запустить» создаёт пробу, «Сохранить» фиксирует версию. "
                     "В меню Looma Float команда «Опубликовать» отправляет карточку на проверку. "
                     "Внешний вызов доступен после публикации карточки, исходный граф закрыт. "
-                    "Старые графы сохраняют свои адреса. История проб есть в looma_comfy_runs.",
+                    "История проб доступна через looma_comfy_runs.",
      "inputSchema": {"type": "object", "properties": {
          "open": {"type": "boolean", "description": "открыть в браузере (по умолчанию да); "
                                                     "false: только адрес"}}}},
@@ -496,7 +496,7 @@ TOOLS = [
          "open": {"type": "boolean", "description": "add: сразу открыть другим авторам"}}}},
     {"name": "looma_access",
      "description": "Доступы сервисов к каталогу человека: каким сервисам он разрешил "
-                    "читать архив, пробовать сохранённые версии, управлять весами и моделями (и, с правом "
+                    "управлять весами и моделями (и, с правом "
                     "catalog.publish, отправлять их на публикацию). list: список с правами и "
                     "последним использованием; revoke: отозвать доступ по номеру, действует со "
                     "следующего запроса сервиса (только по слову человека). Разрешает человек "
@@ -587,7 +587,7 @@ TOOLS = [
          "required": ["app", "values"]}},
     {"name": "looma_stats",
      "description": "Статистика сервиса за days дней: запросы по каналам, клиенты, события "
-                    "charge, вызовы моделей и себестоимость по прайсу.",
+                    "charge, вызовы моделей и себестоимость по журналу операций.",
      "inputSchema": {"type": "object", "properties": {
          "app": _app_prop(), "days": {"type": "integer", "default": 30}}, "required": ["app"]}},
     {"name": "looma_publish",
@@ -622,7 +622,7 @@ class Server:
     def looma(self) -> Looma:
         if self._looma is None:
             self._looma = Looma()
-            self._looma.key = config.user_key()
+            self._looma.key = config.user_key(self._looma.base)
         if not self._looma.key:
             raise ops.OpError("нет ключа Looma Float: `looma login` в терминале или LOOMA_API_KEY")
         return self._looma
@@ -706,7 +706,10 @@ class Server:
                 "recent_switches": (doc.get("deploys") or [])[:5],
                 "releases": [{k: r.get(k) for k in ("number", "status", "error")}
                              for r in (doc.get("releases") or [])[:5]],
-                "secrets": doc.get("secrets"), "models": (doc.get("token") or {}).get("models")}
+                "secrets": doc.get("secrets"),
+                "models_by_environment": {
+                    env: info["models"]
+                    for env, info in (doc.get("token") or {}).get("environments", {}).items()}}
 
     def looma_init(self, directory: str, template: str = "hello", name: Optional[str] = None):
         return ops.init(Path(directory), template, name)
@@ -728,14 +731,14 @@ class Server:
         looma = self._looma
         if looma is None:
             looma = Looma()
-            looma.key = config.user_key()
+            looma.key = config.user_key(looma.base)
         return ops.validate(looma if looma.key else None, Path(directory))
 
     def looma_models(self, query: str = ""):
         # `kinds`: все языки модели на движке автора, по ним looma_call выбирает вызов.
         keep = ("id", "kind", "kinds", "status", "context", "dimensions", "owned_by", "price_in",
                 "price_out", "price_image", "price_second", "price_call", "weights",
-                "builds", "form", "base")
+                "builds", "form", "base", "mode", "contract", "price")
         rows = [{k: m.get(k) for k in keep if m.get(k) is not None}
                 for m in self.looma.models(query)]
         if query and not rows:
@@ -1031,6 +1034,8 @@ class Server:
         pin = {"build": build} if build else {}
         if more:
             raise TypeError(f"лишние аргументы: {', '.join(sorted(more))}")
+        if wait_not and (embed is not None or rerank is not None):
+            raise ops.OpError("async не поддерживается для embed и rerank")
         if embed is not None:
             vectors = self.looma.embed(model, embed or text, **pin)
             return {"model": model, "vectors": len(vectors),
@@ -1051,10 +1056,12 @@ class Server:
             return {"job": job.doc, "next": f"looma_job id={job.id} wait=true out=<файл>"}
         kind = ""
         if wait_not and not path and body is None:
-            kind = ops.kind_of(self.looma, model)
-            if kind == "api" and not image_prompt:
-                path = "/"
-            elif kind in ("image", "video"):
+            kind = "image" if image_prompt else ops.kind_of(self.looma, model)
+            if kind == "api":
+                path, body = "/", text or None
+            elif kind not in ("image", "video"):
+                raise ops.OpError(f"{model}: async не поддерживается для {kind}")
+            else:
                 from loomafloat.client import _data_url
 
                 job = self.looma.job_create(kind, {
@@ -1187,8 +1194,7 @@ class Server:
                        "сервисов»)"}
 
     def looma_comfy_runs(self):
-        return {"runs": [doc for doc in self.looma.jobs("run", limit=50)
-                         if ops.is_comfy((doc.get("detail") or {}).get("engine"))]}
+        return {"runs": self.looma.jobs("run", limit=50, engine=ops.COMFY_ENGINE)}
 
     def looma_access(self, action: str = "list", id: Optional[int] = None):  # noqa: A002
         if action in ("", "list"):

@@ -4,9 +4,10 @@ name: llm-box
 title: Языковая модель на transformers, образом
 text: Чат на открытых весах с HuggingFace. Тот же движок, что llm, собранный образом для песочницы.
 kinds: [text]
-image:
-  dockerfile: Dockerfile
-  port: 8000
+environment:
+  image:
+    dockerfile: Dockerfile
+    port: 8000
 weights: hf
 requires:
   device: [cuda]

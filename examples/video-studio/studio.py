@@ -104,7 +104,7 @@ def settle(meta):
         meta = meta_of(meta["id"]) or meta
         if meta.get("status") != "working":
             return meta
-        job = Video(looma, {"id": meta["job"]}).refresh()
+        job = Video(looma.for_client(meta.get("client") or None), {"id": meta["job"]}).refresh()
         if job.status == "completed":
             bucket.put(f"{meta['id']}.mp4", job.content(), "video/mp4")
             meta["status"] = "ready"

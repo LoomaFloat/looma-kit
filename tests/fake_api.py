@@ -284,7 +284,7 @@ def make_handler(state: State):
                 return self._send(200, {"key_id": node["key_id"], "label": node["title"],
                                         "key": key, "node_id": node["node_id"],
                                         "command": f"docker run -d --gpus all "
-                                                   f"gihpee/looma-agent:1.0.0 --key {key} "
+                                                   f"gihpee/looma-agent:2.0.0 --key {key} "
                                                    f"--node-id {node['node_id']}"})
             if parts[:1] == ["keys"] and method == "DELETE":
                 state.nodes = [n for n in nodes if n["key_id"] != parts[1]]
@@ -494,7 +494,9 @@ def make_handler(state: State):
                 state.job_lists = getattr(state, "job_lists", []) + [dict(query)]
                 runs = state.__dict__.setdefault("computes", {})
                 kind = query.get("type", "")
-                rows = [self._public(r) for r in runs.values()] if kind in ("", "run") else []
+                engine = query.get("engine")
+                rows = [self._public(r) for r in runs.values()
+                        if not engine or r["detail"].get("engine") == engine] if kind in ("", "run") else []
                 rows.sort(key=lambda r: r.get("created_at") or 0, reverse=True)
                 return self._send(200, {"object": "list",
                                         "data": rows[:int(query.get("limit") or 50)]})
@@ -566,7 +568,8 @@ def make_handler(state: State):
                 return self._send(200, {"object": "list", "data": state.adapters})
             if path == "/v1/models":
                 return self._send(200, {"object": "list",
-                                        "data": getattr(state, "models", [{"id": "chat-model"}])})
+                                        "data": getattr(state, "models", [{"id": "chat-model", "kind": "text",
+                                                                           "kinds": ["text"]}])})
             if path == "/v1/manifests/check":
                 # Как у платформы: ошибки — все сразу, модели gpu: — против каталога.
                 check = getattr(state, "manifest_check", True)
@@ -576,9 +579,9 @@ def make_handler(state: State):
                     return self._error(404, "нет такого пути")
                 text = json.loads(body)["manifest"]
                 state.checked = getattr(state, "checked", []) + [text]
-                if "processes" not in text:
+                if not re.search(r"^(?:processes|methods)\s*:", text, re.M):
                     return self._send(200, {"ok": False, "warnings": [], "models": [],
-                                            "problems": ["processes: хотя бы один процесс"]})
+                                            "problems": ["нужен хотя бы один процесс (processes) или метод (methods)"]})
                 missing = re.findall(r"model:\s*(missing-[\w-]+)", text)
                 return self._send(200, {
                     "ok": True, "problems": [],
@@ -641,6 +644,9 @@ def make_handler(state: State):
                 state.videos = getattr(state, "videos", []) + [
                     (json.loads(body), self.headers.get("X-Looma-Client"))]
                 return self._send(200, {"id": "video_1", "object": "video", "status": "queued"})
+            if path in ("/v1/videos/video_1", "/v1/videos/video_1/content"):
+                state.video_reads = getattr(state, "video_reads", []) + [
+                    (path, self.headers.get("X-Looma-Client"))]
             if path == "/v1/videos/video_1":
                 return self._send(200, {"id": "video_1", "status": "completed", "progress": 100})
             if path == "/v1/videos/video_1/content":

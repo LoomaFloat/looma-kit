@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import io
+import json
 import re
 import tarfile
 from fnmatch import fnmatch
@@ -36,10 +37,24 @@ class PackError(ValueError):
 def manifest_name(root: Path) -> Optional[str]:
     """Имя сервиса из `looma.yaml` (`name: …`) без разбора YAML целиком."""
     try:
-        found = _NAME.search((root / MANIFEST).read_text(encoding="utf-8"))
+        text = (root / MANIFEST).read_text(encoding="utf-8")
     except OSError:
         return None
-    return found.group(1) if found else None
+    if text.lstrip().startswith("{"):
+        try:
+            doc = json.loads(text)
+        except ValueError:
+            return None
+        name = doc.get("name") if isinstance(doc, dict) else None
+    else:
+        found = _NAME.search(text)
+        name = found.group(1) if found else None
+    return name if valid_name(name) else None
+
+
+def valid_name(value) -> bool:
+    return (isinstance(value, str) and bool(re.fullmatch(r"[a-z][a-z0-9-]{0,39}", value))
+            and not value.endswith(("-", "-staging")))
 
 
 def patterns(root: Path) -> List[str]:

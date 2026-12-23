@@ -4,9 +4,10 @@ name: echo-box
 title: Учебный движок в песочнице
 text: Повторяет последнее сообщение. Образец движка, который собирается образом.
 kinds: [text]
-image:
-  dockerfile: Dockerfile
-  port: 8000
+environment:
+  image:
+    dockerfile: Dockerfile
+    port: 8000
 weights: none
 requires:
   device: [cuda, cpu]

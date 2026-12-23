@@ -383,7 +383,7 @@ def test_agent_makes_a_weights_record_and_a_model_from_it(session):
     """Агент ищет модель по адресу весов, заводит запись и модель по ней (шаг 4)."""
     s, state, _tmp = session
     state.handle = "anna"
-    state.models = [{"id": "Qwen/Qwen3-8B", "kind": "text", "status": "cold",
+    state.models = [{"id": "Qwen/Qwen3-8B", "kind": "text", "kinds": ["text"], "status": "cold",
                      "aliases": ["qwen-8b"], "weights": "Qwen/Qwen3-8B"}]
     s.request("initialize", {"protocolVersion": "2025-03-26"})
     names = {t["name"] for t in s.request("tools/list")["result"]["tools"]}
@@ -430,7 +430,7 @@ def test_agent_picks_a_build_only_when_needed_and_checks_it(session):
     """Шаг 5: агент видит сборки модели, присоединяет сборку и проверяет её
     закреплённым пробным вызовом."""
     s, state, _tmp = session
-    state.models = [{"id": "Qwen/Qwen3-8B", "kind": "text", "status": "ready",
+    state.models = [{"id": "Qwen/Qwen3-8B", "kind": "text", "kinds": ["text"], "status": "ready",
                      "builds": ["looma/torch", "looma/vllm"], "automatic_builds": ["looma/torch"]}]
     s.request("initialize", {"protocolVersion": "2025-03-26"})
     tools = {t["name"]: t for t in s.request("tools/list")["result"]["tools"]}
@@ -451,3 +451,26 @@ def test_agent_picks_a_build_only_when_needed_and_checks_it(session):
     assert state.chats[-1]["build"] == "bob/v100"
     error, message = s.tool("looma_build", action="add", ref="kj", engine="looma/comfyui")
     assert error and "движок без расширений уже сборка" in message
+
+
+def test_status_models_follow_their_deployment():
+    from types import SimpleNamespace
+    from loomafloat.mcp import Server
+
+    doc = {"name": "bot", "id": "app-bot", "token": {"environments": {
+        "prod": {"release": 1, "models": ["chat"]},
+        "staging": {"release": 2, "models": ["chat", "draw"]}}}}
+    server = SimpleNamespace(looma=SimpleNamespace(apps={"bot": doc}))
+    result = Server.looma_status(server, "bot")
+    assert result["models_by_environment"] == {"prod": ["chat"], "staging": ["chat", "draw"]}
+    assert "models" not in result
+    doc["token"] = None
+    assert Server.looma_status(server, "bot")["models_by_environment"] == {}
+
+
+def test_comfy_runs_engine_filter(session):
+    s, state, _tmp = session
+    s.request("initialize", {"protocolVersion": "2025-03-26"})
+    error, found = s.tool("looma_comfy_runs")
+    assert not error and found == {"runs": []}
+    assert state.job_lists == [{"type": "run", "limit": "50", "engine": "looma/comfyui"}]

@@ -63,3 +63,47 @@ def test_справка_cli_называет_документ_и_языки(caps
         cli.main(["call", "--help"])
     text = capsys.readouterr().out
     assert "--embed" in text and "--rerank" in text and "--doc" in text
+
+
+@pytest.mark.parametrize("rows", [
+    [],
+    [{"id": "other", "weights": "same", "kind": "image", "kinds": ["image"]}],
+    [{"id": "same", "kind": "text"}],
+    [{"id": "same", "kind": "text", "kinds": ["api"]}],
+    [{"id": "same", "kind": "unknown", "kinds": ["unknown"]}],
+    [{"id": "same", "kind": "api", "kinds": ["api"]}] * 2,
+])
+def test_missing_or_unusable_address_never_dispatches(api, capsys, rows):
+    from loomafloat.mcp import Server
+    base, state = api
+    login(base, capsys)
+    state.models = rows
+    assert run(capsys, "call", "same", "test")[0] == 1
+    server = Server(looma=Looma(api_url=base, key=fake_api.KEY))
+    with pytest.raises(ops.OpError):
+        server.looma_call("same", "test")
+    assert not getattr(state, "chats", []) and not getattr(state, "runs", [])
+
+
+def test_primary_protocol_preserves_body_and_refuses_unsupported_job(api, capsys):
+    from loomafloat.mcp import Server
+    base, state = api
+    login(base, capsys)
+    server = Server(looma=Looma(api_url=base, key=fake_api.KEY))
+    state.models = [{"id": "anna/solver", "kind": "api", "kinds": ["text", "api"]}]
+    assert run(capsys, "call", "anna/solver", "123", "--async")[0] == 0
+    server.looma_call("anna/solver", "123", **{"async": True})
+    assert [row[-1] for row in state.runs] == [b"123", b"123"]
+    state.models[0]["kind"] = "text"
+    assert run(capsys, "call", "anna/solver", "123", "--async")[0] == 1
+    with pytest.raises(ops.OpError, match="async"):
+        server.looma_call("anna/solver", "123", **{"async": True})
+    assert len(state.runs) == 2 and not getattr(state, "chats", [])
+
+
+def test_catalog_error_is_not_a_protocol():
+    class Unavailable:
+        def models(self, model):
+            raise ops.LoomaError(503, "catalogue unavailable")
+    with pytest.raises(ops.LoomaError):
+        ops.kind_of(Unavailable(), "model")

@@ -475,7 +475,7 @@ def test_отказы_сборки_словами(tmp_path, docker, monkeypatch)
     legacy = _engine(tmp_path, "image:\n  dockerfile: Dockerfile\n", name="box")
     with pytest.raises(ops.OpError, match="не image"):
         ops.engine_archive(none, own=True, image_repo="anna/x", say=lambda _l: None)
-    with pytest.raises(ops.OpError, match="старый блок image"):
+    with pytest.raises(ops.OpError, match="environment.image"):
         ops.engine_archive(legacy, own=True, say=lambda _l: None)
     ref_only = _engine(tmp_path, 'environment: {image: {ref: "%s"}}\n' % REF, name="ready",
                        dockerfile=False)

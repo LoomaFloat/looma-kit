@@ -20,7 +20,7 @@ class Stub:
         self.made = []
 
     def models(self, model=None):
-        return [{"id": "anna/portrait", "kind": self.kind}]
+        return [{"id": "anna/portrait", "kind": self.kind, "kinds": [self.kind]}]
 
     def job_create(self, kind, body):
         self.made.append((kind, body))
@@ -64,7 +64,7 @@ def test_п30_повторное_присоединение_словами():
 
 
 def test_п36_номер_kit():
-    assert loomafloat.__version__ == "0.15.1"
+    assert loomafloat.__version__ == "0.16.0"
 
 
 def test_mcp_граф_со_своим_api_и_input_идёт_в_run():

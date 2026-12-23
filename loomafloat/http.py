@@ -4,7 +4,7 @@
 по-русски и по делу («откатывать некуда», «нужно право 'deploy'»), и
 показывать его автору лучше любого своего пересказа.
 
-429 — подождать `Retry-After` и повторить (до трёх раз): лимит запросов —
+При чтении 429 — подождать `Retry-After` и повторить (до трёх раз): лимит запросов —
 нормальное состояние, а не ошибка программы. Обрыв связи повторяется у
 чтений; у записей — только когда соединение не установилось (отказ, DNS,
 TLS-рукопожатие): тогда запрос до сервера точно не дошёл, а повторить
@@ -112,7 +112,9 @@ def request(method: str, url: str, *, key: str = "", body: Optional[bytes] = Non
     while True:
         attempt += 1
         call = urllib.request.Request(url, data=body, method=method.upper(), headers=outgoing)
-        opener = urllib.request.build_opener() if follow else _DIRECT
+        # При выдаче файла переход обрабатывает download без заголовков авторизации.
+        opener = (urllib.request.build_opener(_NoRedirect()) if key or headers
+                  else urllib.request.build_opener()) if follow else _DIRECT
         try:
             with opener.open(call, timeout=timeout) as answer:
                 return answer.status, dict(answer.headers), answer.read()
@@ -120,8 +122,12 @@ def request(method: str, url: str, *, key: str = "", body: Optional[bytes] = Non
             data = exc.read() or b""
             if not follow and 300 <= exc.code < 400:
                 return exc.code, dict(exc.headers or {}), data
-            if exc.code == 429 and attempt <= RETRIES_429:
-                time.sleep(min(60.0, float((exc.headers or {}).get("Retry-After") or 2)))
+            if reading and exc.code == 429 and attempt <= RETRIES_429:
+                try:
+                    delay = float((exc.headers or {}).get("Retry-After") or 2)
+                except (ValueError, TypeError):
+                    delay = 2
+                time.sleep(min(60.0, max(0.0, delay)))
                 continue
             raise LoomaError(exc.code, _reason(data, exc.code), _kind(data)) from None
         except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
@@ -139,7 +145,7 @@ def open_stream(method: str, url: str, *, key: str = "", body: Optional[bytes] =
     outgoing = {"User-Agent": USER_AGENT, **(headers or {}), **_auth(key)}
     call = urllib.request.Request(url, data=body, method=method.upper(), headers=outgoing)
     try:
-        return urllib.request.build_opener().open(call, timeout=timeout)
+        return _DIRECT.open(call, timeout=timeout)
     except urllib.error.HTTPError as exc:
         raise LoomaError(exc.code, _reason(exc.read() or b"", exc.code)) from None
     except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
@@ -152,11 +158,90 @@ def get_json(url: str, *, key: str = "", timeout: float = 60.0):
     return json.loads(body) if body else None
 
 
+def chat_events(answer):
+    """Read an OpenAI event stream once, requiring its completion marker."""
+    fields = []
+    for raw in answer:
+        line = raw.rstrip(b"\r\n")
+        if line:
+            event, _, value = line.partition(b":")
+            if event == b"event" and value.strip() == b"error":
+                raise LoomaError(502, "ошибка потока генерации")
+            if event == b"data":
+                fields.append(value.lstrip(b" "))
+            continue
+        if not fields:
+            continue
+        data = b"\n".join(fields).strip()
+        fields.clear()
+        if data == b"[DONE]":
+            return
+        try:
+            doc = json.loads(data)
+            if "error" in doc:
+                error = doc["error"]
+                raise LoomaError(502, str(error.get("message") or error)
+                                 if isinstance(error, dict) else str(error))
+            if not isinstance(doc, dict):
+                raise ValueError()
+            for choice in doc.get("choices") or []:
+                if not isinstance(choice, dict) or not isinstance(choice.get("delta") or {}, dict):
+                    raise ValueError()
+            yield doc
+        except (ValueError, AttributeError, TypeError, RecursionError) as exc:
+            raise LoomaError(502, "не удалось прочитать событие генерации") from exc
+    raise LoomaError(502, "поток оборвался до [DONE]")
+
+
+def _chat_response(body):
+    """A published method can require streaming even for a non-streaming client."""
+    result = {"object": "chat.completion"}
+    choices = {}
+    for doc in chat_events(body.splitlines(keepends=True)):
+        for field in ("id", "model", "created", "usage", "system_fingerprint"):
+            if doc.get(field) is not None:
+                result[field] = doc[field]
+        for chunk in doc.get("choices") or ():
+            index = chunk.get("index", 0)
+            item = choices.setdefault(index, {"index": index, "message": {"role": "assistant", "content": ""}})
+            message = item["message"]
+            if chunk.get("finish_reason"):
+                item["finish_reason"] = chunk["finish_reason"]
+            for key, value in (chunk.get("delta") or {}).items():
+                if value is None:
+                    continue
+                if key == "tool_calls":
+                    calls = message.setdefault("tool_calls", {})
+                    for piece in value:
+                        call = calls.setdefault(piece.get("index", 0), {"function": {}})
+                        for field in ("type", "id"):
+                            if piece.get(field):
+                                call[field] = piece[field]
+                        for field, part in (piece.get("function") or {}).items():
+                            call["function"][field] = call["function"].get(field, "") + part
+                elif key != "role" and isinstance(value, str):
+                    message[key] = message.get(key, "") + value
+                else:
+                    message[key] = value
+    if not choices:
+        raise LoomaError(502, "пустой ответ генерации")
+    for item in choices.values():
+        message = item["message"]
+        if "tool_calls" in message:
+            message["tool_calls"] = [v for _, v in sorted(message["tool_calls"].items())]
+    result["choices"] = [v for _, v in sorted(choices.items())]
+    return result
+
+
 def send_json(method: str, url: str, payload=None, *, key: str = "", timeout: float = 60.0,
               headers: Optional[Dict[str, str]] = None):
     data = json.dumps(payload if payload is not None else {}).encode()
     _status, _head, body = request(method, url, key=key, body=data, timeout=timeout,
                                    headers={"Content-Type": "application/json", **(headers or {})})
+    if url.partition("?")[0].endswith("/chat/completions"):
+        mime = next((value for name, value in _head.items() if name.lower() == "content-type"), "")
+        if mime.lower().split(";")[0].strip() == "text/event-stream":
+            return _chat_response(body)
     return json.loads(body) if body else None
 
 

@@ -300,6 +300,8 @@ def test_video_studio_keeps_each_clients_videos(tmp_path, capsys, api):
             return json.loads(urllib.request.urlopen(request, timeout=10).read())
         # Платформа говорит «готово» — ролик забран в бакет и отмечен событием.
         mine = listed("cl_ann")
+        assert state.video_reads == [("/v1/videos/video_1", "cl_ann"),
+                                     ("/v1/videos/video_1/content", "cl_ann")]
         assert [(v["id"], v["status"], v["prompt"]) for v in mine] == [(video_id, "ready",
                                                                        "лиса бежит")]
         assert state.charges == [{"client": "cl_ann", "event": "video", "quantity": 1,
@@ -475,3 +477,13 @@ def test_staging_bot_leaves_the_webhook_alone(tmp_path, capsys, api):
     finally:
         proc.kill()
         tg.server.shutdown()
+
+
+def test_application_name_before_writing_files(tmp_path):
+    for name in ("bad-", "a-staging", "two words", "a" * 41):
+        with pytest.raises(ops.OpError):
+            ops.init(tmp_path / name, "hello")
+        assert not (tmp_path / name).exists()
+    ops.init(tmp_path / "off", "hello")
+    assert ops.manifest_name(tmp_path / "off") == "off"
+    assert 'name: "off"' in (tmp_path / "off/looma.yaml").read_text()

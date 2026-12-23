@@ -44,20 +44,20 @@ mp4 = looma.video("MiniMaxAI/MiniMax-H3", "A red fox in a snowy forest", quality
 | `chat(model, messages=None, **params)` | Чат с моделью. Параметр `build` закрепляет сборку |
 | `chat_stream(model, messages, **params)` | ответ кусками по мере генерации, для чатов, где текст печатается на глазах |
 | `chat_raw(model, messages, **params)` | ответ целиком, как его отдаёт API |
-| `image(model, prompt="", *, images=None, n=1, size=None, **params)` | список изображений PNG байтами. С `images` (файлы, байты, ссылки) правка по ним. Поля движка, например `seed` и `num_inference_steps`, передаются как есть |
+| `image(model, prompt="", *, images=None, n=None, size=None, **params)` | список изображений PNG байтами. С `images` (файлы, байты, ссылки) правка по ним. Поля движка, например `seed` и `num_inference_steps`, передаются как есть |
 | `embed(model, texts, *, input_type=None, dimensions=None, build="")` | векторы текстов по порядку; строка даёт список из одного вектора. `input_type`: `query` для поиска, `document` для индексации; префиксы моделей e5 и Qwen3 подставляет сервер. `dimensions` укорачивает вектор у моделей с Matryoshka |
 | `rerank(model, query, documents, *, top_n=None, build="")` | документы по убыванию оценки: список `{"index", "relevance_score"}`, где `index` указывает в `documents`; `top_n` оставляет столько лучших |
-| `video(model, prompt="", *, seconds=5, wait=False, **params)` | задание на видео; с `wait=True` дождаться готового ролика. Поля как у `POST /v1/videos`: `quality`, `size`, `seed`, `conditions` и другие |
+| `video(model, prompt="", *, seconds=None, wait=False, **params)` | задание на видео; с `wait=True` дождаться готового ролика. Поля как у `POST /v1/videos`: `quality`, `size`, `seed`, `conditions` и другие |
 | модели на движках авторов | `chat`, `chat_stream`, `image`, `video`, `embed`, `rerank` зовут и модели на движках авторов, если язык есть в `kinds` движка. Какие языки у модели, пишет поле `kinds` в `/v1/models`. Свой API любой модели на движке автора: `run(…)`, раздел «Модель со своим API» ниже |
 | `run(model, path="/", *, method="POST", body=None, headers=None, wait=True, build="")` | вызов модели со своим API (движок автора, `автор/модель`): запрос уходит службе как есть, ответ `Answer` (`status`, `headers`, `content`, `text`, `json()`). `body`: байты, строка или объект (уйдёт JSON). С `wait=False` долгое вычисление: ответ `Job` |
 | `job(id)` | задание по номеру (`run_…`, `cmp_…`): `status`, `progress`, `refresh()`, `wait()`, `content()`, `save(путь)`, `cancel()`; выходы файлами (граф ComfyUI и другие службы с несколькими файлами): `outputs`, `output(номер)`, `save_outputs(папка)` |
 | `jobs(kind="", *, limit=50)` | Список заданий. Значение `method` выбирает методы, `run` выбирает пробы редактора |
-| `upload(path, purpose="input")` | положить файл в хранилище площадки (`/v1/files`): ответ с номером `id`, его называют в `addresses.call(files={имя: id})` |
+| `upload(path, purpose="input")` | положить файл в хранилище площадки (`/v1/files`): в ответе придёт идентификатор файла `id` |
 | `income(period="month")` | доход автора: сервисы, свои модели, доли движков, узлы (ключом автора, не токеном сервиса) |
-| `models(query="")` | модели каталога; `query`: имя, прежнее имя или адрес весов (`Qwen/Qwen3-8B`): так ищут модель до того, как заводить свою |
+| `models(query="")` | модели каталога; `query`: имя или адрес весов (`Qwen/Qwen3-8B`): так ищут модель до того, как заводить свою |
 | `builds` | сборки: `list()`, `get(ref)`, `add(name, engine=…, extensions=[…], summary=, cards=, surcharge=)`, `update(ref, summary=, cards=, surcharge=)`, `attach(model, build, own=False, name="")`, `detach(id)` (номер строки сборки: `id` из ответа `attach` или из `builds` своей модели) или `detach(model=…, build=…)` (по имени модели и сборки: так отцепляет тот, кто присоединил сборку к модели площадки). Раздел [Сборки](builds.md#builds) |
 | `hf_accounts()`, `hf_forget(name)` | подтверждённые аккаунты HuggingFace (`{enabled, accounts, login_url}`) и снять подтверждение; модели на их весах принадлежат автору |
-| `for_client(client)` | копия `Looma` с тем же ключом и адресом; её вызовы моделей записываются на клиента каталога |
+| `for_client(client)` | копия `Looma` с тем же ключом и адресом; связывает вызовы моделей с клиентом для статистики сервиса |
 | `for_person(key)` | Клиент для работы с каталогом человека в пределах выданных прав |
 | `access` | доступы сервисов к своему каталогу: `list()`, `revoke(id)` (ключом человека, как `looma access`) |
 | `charge(event, client=None, *, quantity=1, id=None)` | отметить событие из раздела `events` для клиента |
@@ -81,7 +81,7 @@ from loomafloat import Looma, client_of
 
 looma = Looma()
 client = client_of(request.headers)     # псевдоним из X-Looma-Client или None
-answer = looma.for_client(client).chat("nvidia/Qwen3.8-Flash-Next-NVFP4", question)  # вызов записан на клиента
+answer = looma.for_client(client).chat("nvidia/Qwen3.8-Flash-Next-NVFP4", question)  # расход сервиса с привязкой к клиенту
 looma.charge("answer", client, id=request_id)   # событие из раздела events
 ```
 
@@ -111,7 +111,9 @@ events:
 `access: clients` в `looma.yaml` открывает сервис только клиентам. Посетителя без входа
 шлюз сам отправляет войти в каталог: человеку показывает страницу со ссылкой, программе
 отвечает `401`. В запросах через шлюз `client_of` тогда не `None`. На странице сервиса витрина
-пишет «Доступ: после входа». По умолчанию `access: public`: сервис открыт всем.
+пишет «Доступ: после входа». Внешний доступ к вебу открывается только на prod
+после одобрения страницы сервиса с этим каналом. С `access: public` (по умолчанию) после публикации
+возможен гостевой доступ. Для просмотра staging нужна сессия владельца с правом deploy.
 
 ### Каналы
 
@@ -192,7 +194,12 @@ if job.status == "succeeded":
 
 ## Видео
 
-`video()` возвращает задание. У задания есть `id`, `status` и методы `refresh()`,
+`video()` возвращает задание. Для модели и опубликованного метода готовому ролику
+на `/v1/videos` соответствует статус `completed`. У того же задания на `/v1/jobs`
+статус `succeeded`. При восстановлении сохраняйте клиента, например
+`Video(looma.for_client(client), {"id": video_id}).refresh()`.
+
+У задания есть `id`, `status` и методы `refresh()`,
 `wait()`, `content()`, `save(path)`.
 
 ```python
@@ -207,8 +214,9 @@ job.wait().save("fox.mp4")
 ## Ошибки
 
 Ошибка API приходит исключением `LoomaError` с кодом и причиной словами:
-`exc.status`, `exc.message`. На `429` SDK ждёт `Retry-After` и повторяет запрос сам, до
-трёх раз.
+`exc.status`, `exc.message`. При `429` SDK повторяет чтение до трёх раз с учётом
+`Retry-After`. Для записи решение о повторе после ответа принимает вызывающий.
+Для повторов вызова метода с побочными эффектами сохраняйте ключ идемпотентности.
 
 ## Методы сервисов
 
@@ -266,3 +274,6 @@ else:
 вызов сделан через `api = Looma().for_client(ref)`, запрашивайте статус, результат и
 отмену с тем же `ref`. Метод возвращает HTTP-статус ответа модели в `job.doc["http_status"]`.
 Сохранённый ответ может содержать ошибку модели.
+
+Для опубликованного метода SDK передаёт `n` и `seconds`, только если они заданы при вызове.
+Для прямых вызовов моделей по умолчанию запрашивается одно изображение или пять секунд видео.

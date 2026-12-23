@@ -36,7 +36,8 @@ def page(body: str) -> bytes:
 
 
 def consent_block() -> str:
-    return ("<p>Куратор читает список ваших моделей. Ничего не публикует.</p>"
+    return ("<p>Право catalog.draft позволяет читать и менять черновики моделей и весов. "
+            "Куратор только читает список ваших моделей.</p>"
             f'<a class="btn" href="{html.escape(consent_url("/"))}">Разрешить доступ</a>')
 
 
@@ -87,7 +88,8 @@ class Handler(BaseHTTPRequestHandler):
         form = {k: v[-1] for k, v in parse_qs(self.rfile.read(length).decode()).items()}
         name = form.get("name", "").strip().lower()
         system = form.get("system", "").strip()
-        if not re.fullmatch(r"[a-z][a-z0-9-]{1,39}", name) or not system:
+        if (not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", name)
+                or name.endswith(("-", "-staging")) or not system):
             return self._send(400, page("<p>Проверьте имя и промпт</p>"))
         spec = {"name": name, "gpu": {"main": {"model": BASE}}, "methods": {"chat": {
             "version": 1, "access": "private", "target": {"gpu": "main", "protocol": "text"},

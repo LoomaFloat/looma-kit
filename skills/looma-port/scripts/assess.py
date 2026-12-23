@@ -115,7 +115,7 @@ def walk(root: Path) -> Project:
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.endswith(".egg-info"))
         for name in sorted(names):
             path = Path(top) / name
-            if path.is_symlink():
+            if path.is_symlink() or not path.is_file():
                 continue
             try:
                 size = path.stat().st_size
@@ -307,7 +307,11 @@ def read_compose(project: Project) -> None:
             entry = project.compose[current]
             image = re.match(r"^\s{4}image:\s*['\"]?([^'\"\s]+)", line)
             if image:
-                entry["image"] = image.group(1).lower()
+                ref = image.group(1).lower()
+                # В отчёт попадают только обычные ссылки на образ, без подстановок
+                # окружения, URL с паролем и выражений Compose.
+                if re.fullmatch(r"[a-z0-9][a-z0-9./:_-]*(?:@sha256:[0-9a-f]{64})?", ref):
+                    entry["image"] = ref
             if re.match(r"^\s{4}build:", line):
                 entry["build"] = True
             if re.search(r"privileged:\s*true|/var/run/docker\.sock", line):
@@ -397,8 +401,8 @@ RULES: List[Rule] = [
     Rule("external-llm-api", "change", "Внешний API моделей (OpenAI, Anthropic, Google и др.)",
          "Перевести на модели сети Looma Float: ради них сервис и переносят. Чат, изображения, "
          "видео, эмбеддинги и ре-ранк есть в каталоге (`looma models`); адрес OpenAI-совместимый "
-         "(`$LOOMA_API_URL`, токен `$LOOMA_APP_TOKEN`) или SDK `loomafloat`. Вызовы идут на "
-         "клиента каталога, себестоимость видна автору, сторонний ключ не нужен. Внешний API "
+         "(`$LOOMA_API_URL`, токен `$LOOMA_APP_TOKEN`) или SDK `loomafloat`. Вызовы модели "
+         "входят в себестоимость сервиса, сторонний ключ не нужен. Внешний API "
          "оставить, только если в каталоге нет модели нужного типа или так решил пользователь.",
          "references/models.md",
          py=("openai", "anthropic", "google-generativeai", "google-genai", "mistralai", "cohere",
@@ -548,7 +552,7 @@ RULES: List[Rule] = [
          "вошедшего клиента и передаёт его псевдоним в заголовке `X-Looma-Client`. Данные "
          "пользователя привязать к нему, а регистрацию, пароли и токены входа убрать. Это "
          "решение о продукте: предложить в плане и спросить пользователя. Свой вход оставить, "
-         "если сервис не для каталога (`access: public`).",
+         "если приложению нужен отдельный вход после публикации (`access: public`).",
          "references/platform.md",
          py=("flask-login", "django-allauth", "fastapi-users", "authlib", "python-jose", "pyjwt",
              "passlib", "bcrypt", "argon2-cffi", "flask-jwt-extended",
@@ -852,7 +856,12 @@ def entrypoint(project: Project, info: dict) -> str:
         if "start" in scripts:
             return "npm start"
         main = project.package.get("main")
-        return f"node {main}" if main else "node index.js"
+        if not main:
+            return "node index.js"
+        if (isinstance(main, str) and re.fullmatch(r"(?:\./)?[a-zA-Z0-9_][a-zA-Z0-9./_-]*", main)
+                and ".." not in main.split("/")):
+            return f"node {main}"
+        return ""
     if info["kind"] == "python":
         texts = project.texts
         if "manage.py" in texts:
@@ -863,11 +872,15 @@ def entrypoint(project: Project, info: dict) -> str:
             if not path.endswith(".py") or auxiliary(path):
                 continue
             module = path[:-3].replace("/", ".")
-            if re.search(r"=\s*FastAPI\(", text):
-                var = re.search(r"(\w+)\s*=\s*FastAPI\(", text).group(1)
+            if not all(name.isidentifier() for name in module.split(".")):
+                continue
+            match = re.search(r"(?m)^\s*([A-Za-z_]\w*)\s*=\s*FastAPI\(", text)
+            if match:
+                var = match.group(1)
                 return f"uvicorn {module}:{var} --host 0.0.0.0 --port $PORT"
-            if re.search(r"=\s*Flask\(", text):
-                var = re.search(r"(\w+)\s*=\s*Flask\(", text).group(1)
+            match = re.search(r"(?m)^\s*([A-Za-z_]\w*)\s*=\s*Flask\(", text)
+            if match:
+                var = match.group(1)
                 return f"gunicorn {module}:{var} -b 0.0.0.0:$PORT --timeout 300"
         if "streamlit" in project.py_deps:
             return "streamlit run app.py --server.port $PORT --server.address 0.0.0.0"
@@ -928,6 +941,11 @@ def shape_of(project: Project, info: dict, findings: List[Finding]) -> dict:
 def manifest_draft(project: Project, info: dict, findings: List[Finding]) -> str:
     name = re.sub(r"[^a-z0-9-]+", "-", project.root.resolve().name.lower()).strip("-")[:40]
     name = name if re.match(r"^[a-z]", name or "") else f"app-{name}".strip("-")
+    name = name[:40].rstrip("-")
+    if name.endswith("-staging"):
+        name = name[:-8]
+    if name in {"yes", "no", "true", "false", "on", "off", "null"}:
+        name = json.dumps(name)
     ids = {f.id for f in findings}
     lines = [f"name: {name or 'my-app'}"]
     if info["kind"] == "python":
@@ -936,12 +954,12 @@ def manifest_draft(project: Project, info: dict, findings: List[Finding]) -> str
         lines.append(f'runtime: {{ kind: node, node: "{info["node_version"] or "22"}" }}')
     else:
         dockerfile = info["dockerfiles"][0] if info["dockerfiles"] else "Dockerfile"
-        lines.append(f"runtime: {{ kind: docker, dockerfile: {dockerfile} }}")
+        lines.append(f"runtime: {{ kind: docker, dockerfile: {json.dumps(dockerfile)} }}")
     cmd = entrypoint(project, info) or "ЗАПОЛНИТЬ: команда запуска веба"
     if shape_of(project, info, findings)["code"] == "engine":
         lines.insert(0, "# Веба в проекте нет: looma.yaml нужен, только если у результата "
                         "будет сервис. Вычисление — в движок (looma-engine.yaml).")
-    lines += ["processes:", f'  web: {{ cmd: "{cmd}", port: 8080, min: 0 }}']
+    lines += ["processes:", f'  web: {{ cmd: {json.dumps(cmd, ensure_ascii=False)}, port: 8080, min: 0 }}']
     if "background" in ids:
         lines.append('  # worker: { cmd: "ЗАПОЛНИТЬ: команда фонового процесса" }')
     data = []

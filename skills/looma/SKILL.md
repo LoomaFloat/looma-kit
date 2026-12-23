@@ -4,7 +4,7 @@ description: Looma Float: с чего начать с любым проекто�
 license: MIT
 compatibility: Нужны CLI looma (github.com/LoomaFloat/looma-kit) и вход `looma login`; MCP-сервер `looma mcp` по желанию.
 metadata:
-  version: "0.15.1"
+  version: "0.16.0"
   homepage: "https://github.com/LoomaFloat/looma-kit"
 ---
 
@@ -195,7 +195,7 @@ looma assess <папка> --json        # MCP: looma_assess
 ## Готовность
 
 ```bash
-looma --version          # Для 0088 используй Kit 0.15.1 или новее. После обновления выполни looma skill install --agent codex (или укажи своего агента) и перезапусти MCP.
+looma --version          # Для 0089 используй Kit 0.16.0 или новее. После обновления выполни looma skill install --agent codex (или укажи своего агента) и перезапусти MCP.
 looma whoami             # вход выполнен? Нет: `looma login` делает сам автор в браузере
 looma model name         # имя автора: с него начинаются имена движков и своих моделей (кроме моделей на весах HuggingFace: их имя это адрес весов)
 ```

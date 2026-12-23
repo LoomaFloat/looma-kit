@@ -32,6 +32,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import queue
@@ -104,6 +105,15 @@ LOCAL_CALLS = (
 )
 
 
+def _languages(value) -> List[str]:
+    value = value or ["api"]
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+        raise RanksError("kinds: нужен протокол или список протоколов")
+    return list(dict.fromkeys(value))
+
+
 def parse_manifest(text: str) -> dict:
     """Из текста `looma-engine.yaml` то, что нужно для запуска: имя, виды
     вызова, команда, окружение, число рангов и карт ранга. Kit без
@@ -117,8 +127,7 @@ def parse_manifest(text: str) -> dict:
 
     `environment` в ответе: `kind` (`python`, `none`, `image`; пусто, если
     вид не прочитать, тогда причина в `error`), у образа `ref`, `dockerfile` и
-    `port`. Манифест без блока даёт `python`, как на площадке. `boxed`: старый
-    блок `image` (образ в песочнице площадки). `device`: `requires.device`
+    `port`. Манифест без блока даёт `python`, как на площадке. `device`: `requires.device`
     списком, по умолчанию `[cuda]`, как на площадке."""
     try:
         import yaml  # type: ignore[import-not-found]
@@ -131,6 +140,8 @@ def parse_manifest(text: str) -> dict:
             raise RanksError(f"{ENGINE_MANIFEST}: не YAML ({exc})") from None
         if not isinstance(raw, dict):
             raise RanksError(f"{ENGINE_MANIFEST}: нужен словарь полей")
+        if "image" in raw:
+            raise RanksError("для образа укажите environment.image")
         command = raw.get("command")
         topology = raw.get("topology") if isinstance(raw.get("topology"), dict) else {}
         kinds = raw.get("kinds")
@@ -138,13 +149,12 @@ def parse_manifest(text: str) -> dict:
         device = requires.get("device")
         device = [device] if isinstance(device, str) else device
         return {"name": str(raw.get("name") or ""),
-                "kinds": [str(k) for k in kinds] if isinstance(kinds, list) else [],
+                "kinds": _languages(kinds),
                 "device": [str(d) for d in device] if isinstance(device, list) and device
                 else ["cuda"],
                 "command": [str(p) for p in command] if isinstance(command, list) else None,
                 "ranks": _ranks_value(topology.get("ranks")) if topology else (1, 1),
                 "cards": _count(topology.get("cards")) if topology else 1,
-                "boxed": "image" in raw,
                 "environment": _environment_value(raw.get("environment"),
                                                   "environment" in raw)}
     lines = text.splitlines()
@@ -153,18 +163,27 @@ def parse_manifest(text: str) -> dict:
     command: Optional[List[str]] = None
     ranks: Optional[tuple] = (1, 1)
     cards = 1
-    boxed = False
     environment = _environment_value(None, False)
     device: Optional[List[str]] = None
     for index, line in enumerate(lines):
         if re.match(r"^image\s*:", line):
-            boxed = True
+            raise RanksError("для образа укажите environment.image")
         found = re.match(r"^name\s*:\s*(.*)$", line)
         if found:
             name = _scalar(found.group(1))
         found = re.match(r"^kinds\s*:\s*(.*)$", line)
         if found:
-            kinds = _flow_list(found.group(1)) or []
+            head = found.group(1).split("#", 1)[0].strip()
+            kinds = _flow_list(head)
+            if kinds is None:
+                kinds = [_scalar(head)] if head else []
+                for item in lines[index + 1:]:
+                    if not item.strip() or item.lstrip().startswith("#"):
+                        continue
+                    part = re.match(r"^\s*-\s+(.*)$", item)
+                    if not part:
+                        break
+                    kinds.append(_scalar(part.group(1)))
         found = re.match(r"^command\s*:\s*(.*)$", line)
         if found:
             command = _flow_list(found.group(1))
@@ -185,8 +204,8 @@ def parse_manifest(text: str) -> dict:
         if found:
             block = [found.group(1), *_block(lines, index)]
             ranks, cards = _topology_text("\n".join(part.split(" #", 1)[0] for part in block))
-    return {"name": name, "kinds": kinds, "command": command or None, "ranks": ranks,
-            "cards": cards, "boxed": boxed, "environment": environment,
+    return {"name": name, "kinds": _languages(kinds), "command": command or None, "ranks": ranks,
+            "cards": cards, "environment": environment,
             "device": device or ["cuda"]}
 
 
@@ -391,6 +410,38 @@ def free_port() -> int:
 
 
 # ------------------------------------------------------------ канал
+def forward_spec(body, own_rank, members):
+    """Раскладка задачи. Слушаем только явно названные адреса петли."""
+    if not isinstance(body, dict) or set(body) - {"ports", "hosts", "external"}:
+        raise ValueError("ожидаются ports, hosts и external")
+    raw, hosts = body.get("ports", {}), body.get("hosts", {})
+    if not isinstance(raw, dict) or not isinstance(hosts, dict):
+        raise ValueError("ports и hosts должны быть объектами")
+    known = {str(r): r for r in members}
+    if (set(raw) | set(hosts)) - set(known):
+        raise ValueError("неизвестный ранг")
+    ports = {known[r]: nums for r, nums in raw.items()}
+    external = body.get("external", [])
+    seen = set()
+    for nums in [external, *ports.values()]:
+        if not isinstance(nums, list):
+            raise ValueError("порты задаются списком")
+        for port in nums:
+            if type(port) is not int or not 1 <= port <= 65535 or port in seen:
+                raise ValueError("нужны неповторяющиеся номера портов от 1 до 65535")
+            seen.add(port)
+    if not seen:
+        raise ValueError("в раскладке нет ни одного порта")
+    addresses = {}
+    for key, host in hosts.items():
+        if not isinstance(host, str) or not ipaddress.IPv4Address(host).is_loopback:
+            raise ValueError("hosts должен содержать адреса петли IPv4")
+        addresses[known[key]] = host
+    if not (set(ports) | {own_rank}) <= set(addresses):
+        raise ValueError("не указан адрес ранга в hosts")
+    return ports, external, addresses
+
+
 class Channel:
     """Канал между рангами на петле: `POST /send` от ранга, доставка в его
     соседа, как у агента (`agent/looma_agent/tasks/channel.py`)."""
@@ -519,14 +570,9 @@ class Channel:
         if self.rank_of(task_id) is None:
             return 502, f"задача {task_id} не в группе, и соседей у неё нет".encode()
         try:
-            ports = {int(rank): [int(p) for p in plist]
-                     for rank, plist in ((body or {}).get("ports") or {}).items()}
-            external = [int(p) for p in ((body or {}).get("external") or [])]
-            {int(rank): str(host) for rank, host in ((body or {}).get("hosts") or {}).items()}
-        except (AttributeError, TypeError, ValueError) as exc:
+            ports, external, _ = forward_spec(body, self.rank_of(task_id), self.ports)
+        except ValueError as exc:
             return 502, f"раскладка портов не читается: {exc}".encode()
-        if not ports and not external:
-            return 502, "в раскладке нет ни одного порта".encode()
         answer = {"listening": 0, "ranks": []}
         if not ports:
             answer["external"] = len(external)
@@ -773,11 +819,6 @@ def run(root: Path, *, ranks: Optional[int], port: int, python: Optional[str] = 
     root = root.resolve()
     manifest = read_manifest(root)
     environment = manifest["environment"]
-    if manifest["boxed"]:
-        raise RanksError("старый блок image: такой образ работает одним рангом в песочнице "
-                         "площадки, а у себя его запускают Docker'ом по Dockerfile. Чтобы "
-                         "образ работал как здесь и на узлах, опишите его в "
-                         "environment.image")
     if not environment["kind"]:
         raise RanksError(environment["error"])
     image = environment["kind"] == "image"

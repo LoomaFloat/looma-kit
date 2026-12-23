@@ -472,7 +472,7 @@ def _settle(base, project):
                 continue
             _checked[take["id"]] = time.monotonic()
             try:
-                job = Video(looma, {"id": take["job"]}).refresh()
+                job = Video(looma.for_client(project.get("client") or None), {"id": take["job"]}).refresh()
                 if job.status == "completed":
                     store.put(_key(base, project["id"], f"take-{take['id']}.mp4"),
                               job.content(), "video/mp4")

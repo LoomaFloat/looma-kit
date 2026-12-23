@@ -41,7 +41,7 @@ JUNK = ("__pycache__", ".DS_Store")
 #: подсказку и убирает строки манифеста о самом примере. Код примера остаётся как есть.
 EXAMPLE_BRAND = " · Looma Float"
 EXAMPLE_ONLY_FILES = ("icon.png",)
-EXAMPLE_ONLY_COMMENTS = ("# Шаблон ", "# Имя примера занято",
+EXAMPLE_ONLY_COMMENTS = ("# Шаблон ",
                          "# Витрина сохраняет переносы строк")
 ICON_HINT = "# icon: icon.png       # PNG, JPEG или WebP до 256 КБ"
 #: Шаблону нужен SDK, поэтому копия ложится в проект: сервис собирается на
@@ -76,6 +76,11 @@ def init(target: Path, template: str = "hello", name: Optional[str] = None) -> d
     if (target / MANIFEST).exists():
         raise OpError(f"в {target} уже есть {MANIFEST}")
     name = (name or target.name).lower()
+    from loomafloat.pack import valid_name
+
+    if not valid_name(name):
+        raise OpError("имя сервиса до 40 знаков, с латинской буквы, далее цифры, буквы "
+                      "и дефисы, без окончания - или -staging")
     target.mkdir(parents=True, exist_ok=True)
     written = []
     example = template in EXAMPLE_TEMPLATES
@@ -98,8 +103,9 @@ def init(target: Path, template: str = "hello", name: Optional[str] = None) -> d
             if example:
                 text = text.replace(EXAMPLE_BRAND, "")
             if parts == (MANIFEST,):
-                # Имя сервиса новое: у шаблона из примера там стоит имя его сервиса в каталоге.
-                text = re.sub(r"(?m)^name:.*$", lambda _m: f"name: {name}", text, count=1)
+                # У шаблона из примера заменяем исходное имя.
+                ident = json.dumps(name) if name in {"no", "yes", "on", "off", "true", "false", "null"} else name
+                text = re.sub(r"(?m)^name:.*$", lambda _m: f"name: {ident}", text, count=1)
                 if example:
                     text = _manifest_from_example(text)
             destination.write_text(text, encoding="utf-8")
@@ -326,6 +332,13 @@ _DOCKERFILE = re.compile(r"dockerfile:\s*['\"]?([^'\"},\s]+)")
 ICON_MAX = 256 * 1024
 
 
+def _check_manifest(looma: Looma, text: str) -> dict:
+    checked = looma.apps.check_manifest(text)
+    if not isinstance(checked, dict) or type(checked.get("ok")) is not bool:
+        raise OpError("площадка не вернула результат проверки looma.yaml")
+    return checked
+
+
 def validate(looma: Optional[Looma], root: Path) -> dict:
     """Проверить проект перед релизом: манифест — на платформе (все ошибки
     сразу, модели — против тех, что отвечают), файлы — здесь: иконка,
@@ -361,17 +374,7 @@ def validate(looma: Optional[Looma], root: Path) -> dict:
                         "`looma deploy` положит её сам (или `looma sdk`)")
     checked = None
     if looma is not None and looma.key:
-        try:
-            checked = looma.apps.check_manifest(text)
-        except LoomaError as exc:
-            # 404: проверки на площадке ещё нет. 403: площадка старой версии
-            # просит для неё полное право manage, которого у ключа из
-            # `looma login` нет. В обоих случаях манифест проверит релиз.
-            if exc.status in (403, 404):
-                warnings.append("площадка не проверила манифест без релиза: ошибки покажет "
-                                "релиз (`looma deploy`)")
-            else:
-                raise
+        checked = _check_manifest(looma, text)
     else:
         warnings.append("без входа манифест на платформе не проверен: `looma login`")
     if checked:
@@ -466,7 +469,7 @@ def entry_row(entry: dict) -> dict:
     for name in ("note", "review_note"):
         if entry.get(name):
             row[name] = entry[name]
-    # Шаг 4: имя по адресу весов, прежние имена и модель площадки на чужих весах.
+    # Поиск по адресу весов и принадлежность модели на открытых весах.
     if entry.get("name") and entry["name"] != entry["label"]:
         row["name"] = entry["name"]
     if entry.get("owner") == "platform":
@@ -676,11 +679,6 @@ def inspect_lines(report: dict) -> list:
 COMFY_ENGINE = "looma/comfyui"
 
 
-def is_comfy(engine) -> bool:
-    """Движок — ComfyUI площадки (`looma/comfyui` или `comfyui`)."""
-    return str(engine or "").strip().lower() in ("comfyui", COMFY_ENGINE)
-
-
 def compute_state(doc: dict) -> str:
     """Где вызов сейчас, одной строкой: очередь, закачка весов, узел и шаг."""
     status = doc.get("status") or ""
@@ -800,27 +798,30 @@ def out_path(out: str, job_id: str, data: bytes, content_type: str = ""):
     return target / f"{job_id}{suffix}"
 
 
+def _protocols(looma, model: str) -> Tuple[str, list]:
+    """Поиск по весам полезен для просмотра. Вызов требует точного адреса."""
+    rows = [row for row in looma.models(model)
+            if str(row.get("id") or "").lower() == model.lower()]
+    if len(rows) != 1:
+        raise OpError(f"{model}: нужен однозначный адрес из `looma models`")
+    kind, kinds = rows[0].get("kind"), rows[0].get("kinds")
+    if (not isinstance(kind, str) or not isinstance(kinds, list) or kind not in kinds
+            or not all(isinstance(item, str) and item for item in kinds)):
+        raise OpError(f"{model}: несогласованные протоколы в каталоге")
+    return kind, kinds
+
+
 def kind_of(looma, model: str) -> str:
-    """Род модели из каталога: chat, image, video, api; пусто —
-    не нашли (тогда чат, как раньше)."""
-    try:
-        found = looma.models(model)
-    except LoomaError:
-        return ""
-    exact = [m for m in found if str(m.get("id") or "").lower() == model.lower()]
-    return str((exact or found or [{}])[0].get("kind") or "")
+    """Основной протокол модели или опубликованного метода."""
+    kind, _ = _protocols(looma, model)
+    if kind not in LANGUAGES:
+        raise OpError(f"{model}: автоматический вызов {kind} не поддерживается")
+    return kind
 
 
 def kinds_of(looma, model: str) -> list:
-    """Языки модели из каталога (`kinds` в /v1/models); у прежнего
-    сервера — один её род."""
-    try:
-        found = looma.models(model)
-    except LoomaError:
-        return []
-    exact = [m for m in found if str(m.get("id") or "").lower() == model.lower()]
-    row = (exact or found or [{}])[0]
-    return list(row.get("kinds") or ([row["kind"]] if row.get("kind") else []))
+    """Все протоколы адреса из каталога."""
+    return _protocols(looma, model)[1]
 
 
 def language_calls(kinds, model: str = "автор/модель") -> str:
@@ -839,19 +840,6 @@ def language_calls(kinds, model: str = "автор/модель") -> str:
 def kinds_text(kinds) -> str:
     """Языки вызова словами: чем звать модель."""
     return ", ".join(LANGUAGES.get(k, k) for k in kinds or ())
-
-
-def upload_files(looma, pairs) -> dict:
-    """`имя=путь` → файлы в хранилище площадки: имя для движка → номер файла."""
-    out = {}
-    for pair in pairs or []:
-        name, sep, path = str(pair).partition("=")
-        if not sep or not name.strip() or not path.strip():
-            raise OpError(f"{pair!r}: файл задаётся как имя=путь")
-        if not Path(path).is_file():
-            raise OpError(f"{path}: файла нет")
-        out[name.strip()] = looma.upload(path)["id"]
-    return out
 
 
 def build_surcharge(surcharge: dict) -> str:
@@ -975,14 +963,8 @@ def build_lines(row: dict) -> list:
     return lines
 
 
-def made_text(item: dict) -> str:
-    """Пометка записи, которую завёл сервис ключом человека."""
-    made = item.get("made_by") or {}
-    return f", сделано сервисом {made.get('title') or made.get('app')}" if made.get("app") else ""
-
-
 #: Права сервиса в каталоге человека коротко (`looma access`).
-RIGHTS_SHORT = {"catalog.draft": "веса и модели в каталоге, вызовы черновиков",
+RIGHTS_SHORT = {"catalog.draft": "веса и модели в каталоге",
                 "catalog.publish": "публикация записей"}
 
 
@@ -1339,13 +1321,11 @@ def environment_text(environment: Optional[dict]) -> str:
 
 #: Что нужно узлу под окружение движка; называется, когда модели некуда встать.
 NODE_NEEDS = {
-    "image": ("узел с Linux и агентом 0.1.73 или новее, запущенным обычной командой "
-              "подключения; под образ с видеокартой нужен драйвер NVIDIA. На Mac и в "
-              "Windows (WSL2) образ не запускается"),
-    "none": "агент 0.1.73 или новее; подходят узлы на Linux, Windows (WSL2) и Mac",
-    "python": ("агент 0.1.73 или новее, если в манифесте есть блок environment, ${ИМЯ} в "
-               "команде или параметры pip в зависимостях (и в прежнем манифесте без блока); "
-               "подходят узлы на Linux, Windows (WSL2) и Mac"),
+    "image": ("узел с Linux и агентом 0.1.75 или новее с engine-env и image. "
+              "Под образ с видеокартой нужны image-gpu и драйвер NVIDIA. "
+              "На Mac и в Windows (WSL2) образ не запускается"),
+    "none": "агент 0.1.75 или новее с engine-env на Linux, Windows (WSL2) или Mac",
+    "python": "агент 0.1.75 или новее с engine-env на Linux, Windows (WSL2) или Mac",
 }
 
 
@@ -1384,8 +1364,8 @@ def engine_archive(root: Path, *, own: bool, image_repo: str = "", arch=None,
     `ref`; папка автора не меняется. Собирается, когда отпечатка нет или когда
     образ из `ref` собран не из нынешней папки (тег `src-…` не совпал), а
     реестр назван (`--image-repo`, у своего кода и `LOOMA_IMAGE_REPO`). Код на
-    ревью с одним Dockerfile без `--image-repo` идёт прежним путём: образ
-    собирает площадка и запускает в песочнице.
+    ревью с одним Dockerfile без `--image-repo` попадает в песочницу. Образ
+    собирает площадка.
 
     Ответ: `data`, `kind`, `files` (что вошло), `image` (собранный образ или
     пусто), `notes` (что сказать автору после подачи), `warnings` (что уже
@@ -1414,10 +1394,6 @@ def engine_archive(root: Path, *, own: bool, image_repo: str = "", arch=None,
         raise OpError(str(exc)) from None
     environment = manifest["environment"]
     if environment["kind"] != "image":
-        if manifest["boxed"] and own:
-            raise OpError("старый блок image на своих узлах не работает: опишите образ в "
-                          "environment.image (ref готового образа или dockerfile, тогда kit "
-                          "соберёт его здесь и отправит в ваш реестр)")
         if image_repo:
             raise OpError("--image-repo: окружение движка не image, собирать образ не из чего")
         return out
@@ -1571,9 +1547,9 @@ def stats_lines(doc: dict) -> list:
         if m["video_seconds"]:
             parts.append(f"видео {m['video_seconds']} с")
         lines.append(f"  {m['model']}: {', '.join(parts)}, {rubles(m['cost'])}")
-    lines.append(f"  себестоимость: {rubles(t['cost'])} по текущему прайсу")
+    lines.append(f"  себестоимость: {rubles(t['cost'])} по журналу операций")
     if t.get("unpriced"):
-        lines.append(f"  нет в прайсе (не посчитаны): {', '.join(t['unpriced'])}")
+        lines.append(f"  нет записи о расходе: {', '.join(t['unpriced'])}")
     if t.get("dev_model_calls"):
         lines.append(f"  looma dev: вызовы моделей {t['dev_model_calls']}")
     if doc["top_clients"]:
@@ -1686,20 +1662,17 @@ def deploy(looma: Looma, root: Path, *, app: Optional[str] = None, promote: bool
         say("код импортирует loomafloat, а копии SDK в проекте не было: положил её в "
             "loomafloat/, как `looma sdk`")
     warnings = []
-    try:
-        checked = looma.apps.check_manifest((root / MANIFEST).read_text(encoding="utf-8"))
-    except (LoomaError, OSError):
-        checked = None              # старая платформа: ошибки покажет релиз
-    if checked and not checked.get("ok"):
+    checked = _check_manifest(looma, (root / MANIFEST).read_text(encoding="utf-8"))
+    if not checked["ok"]:
         raise OpError(f"{MANIFEST}: " + "; ".join(checked.get("problems") or []))
-    for warning in (checked or {}).get("warnings") or []:
+    for warning in checked.get("warnings") or []:
         warnings.append(warning)
         say(f"внимание: {warning}")
     archive, files, skipped = pack(root)
     say(f"{name}: {len(files)} файлов, {len(archive) / 1024:.0f} КБ")
     created = False
     existing = looma.apps.find(name)
-    private = _private_models(looma, (checked or {}).get("manifest") or {}, name if existing else None, say)
+    private = _private_models(looma, checked.get("manifest") or {}, name if existing else None, say)
     if existing is None:
         looma.apps.create(name)
         created = True

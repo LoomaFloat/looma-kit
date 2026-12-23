@@ -216,7 +216,7 @@ def test_validate_reports_platform_problems_and_local_files(api, capsys, tmp_pat
     assert code == 0 and "манифест годится: есть предупреждения" in out and "архив:" in out
     (root / "looma.yaml").write_text("name: board\nruntime: { kind: python }\n")
     code, out, _ = run(capsys, "validate", str(root))
-    assert code == 1 and "processes: хотя бы один процесс" in out
+    assert code == 1 and "процесс (processes) или метод (methods)" in out
 
 
 def test_validate_without_login_checks_what_it_can(capsys, tmp_path, monkeypatch):
@@ -227,17 +227,43 @@ def test_validate_without_login_checks_what_it_can(capsys, tmp_path, monkeypatch
     assert code == 0 and "looma login" in out
 
 
-def test_an_old_platform_without_the_check_is_not_an_error(api, capsys, tmp_path):
+@pytest.mark.parametrize("check", [False, "forbidden"])
+def test_failed_check_stops_validate_and_deploy(check, api, capsys, tmp_path):
     base, state = api
     login(base, capsys)
-    state.manifest_check = False
+    state.manifest_check = check
     root = project(tmp_path / "board", {"looma.yaml": GOOD})
-    code, out, _ = run(capsys, "validate", str(root))
-    assert code == 0 and "ошибки покажет релиз" in out
-    # Старая площадка просит для проверки право manage: это тоже не ошибка.
-    state.manifest_check = "forbidden"
-    code, out, _ = run(capsys, "validate", str(root))
-    assert code == 0 and "ошибки покажет релиз" in out
+    for action in ("validate", "deploy"):
+        code, _, err = run(capsys, action, str(root))
+        assert code != 0 and ("нет такого пути" if not check else "нет права manage") in err
+    assert not state.archives
+
+
+def test_method_only_release_passes_check(api, capsys, tmp_path):
+    base, state = api
+    login(base, capsys)
+    template = ROOT / "loomafloat/templates/method"
+    root = project(tmp_path / "board", {
+        "looma.yaml": (template / "looma.yaml").read_text().replace("{{name}}", "board"),
+        "options.json": (template / "options.json").read_text(),
+    })
+    for action in ("validate", "deploy"):
+        code, _, err = run(capsys, action, str(root))
+        assert code == 0, err
+    assert ("board", 1) in state.archives
+
+
+@pytest.mark.parametrize("response", [{}, {"ok": 1}, None])
+def test_check_requires_explicit_boolean(response, tmp_path):
+    from unittest.mock import Mock
+    client = Mock()
+    client.apps.check_manifest.return_value = response
+    root = project(tmp_path / "board", {"looma.yaml": GOOD})
+    for action in (ops.validate, ops.deploy):
+        with pytest.raises(ops.OpError, match="результат проверки"):
+            action(client, root)
+    client.apps.create.assert_not_called()
+    client.apps.release.assert_not_called()
 
 
 def test_deploy_stops_on_a_bad_manifest_and_shows_warnings(api, capsys, tmp_path, monkeypatch):
@@ -388,3 +414,37 @@ def test_comfyui_node_set_goes_into_a_comfyui_build():
     assert "входит в сборку ComfyUI" in cli._how_to_use(nodes)
     other = {"ref": "bob/upper", "kind": "extension", "versions": [{"extends": "bob/echo"}]}
     assert "входит в сборку с движком" in cli._how_to_use(other)
+
+
+@pytest.mark.parametrize("folder", ["off", "notes-staging", "9" * 45, "m" * 39 + "-tail"])
+def test_assess_drafts_use_a_valid_service_name(tmp_path, folder):
+    from loomafloat.pack import manifest_name
+
+    root = project(tmp_path / folder, {"main.py": "import os\n"})
+    draft = assessed(root)["manifest_draft"]
+    (root / "looma.yaml").write_text(draft)
+    assert manifest_name(root)
+    if folder == "off":
+        assert draft.startswith('name: "off"')
+
+
+def test_assess_keeps_untrusted_values_out_of_commands_and_reports(tmp_path):
+    root = project(tmp_path / "draft", {
+        "package.json": json.dumps({"main": "index.js; arbitrary-command"}),
+        "compose.yaml": "services:\n  db:\n    image: postgres:${TAG:-private-value}\n",
+    })
+    report = assessed(root)
+    assert "private-value" not in json.dumps(report)
+    assert "arbitrary-command" not in report["manifest_draft"]
+    (root / "package.json").write_text(json.dumps({"main": "./lib/main.js"}))
+    assert "node ./lib/main.js" in assessed(root)["manifest_draft"]
+
+
+def test_assess_only_uses_importable_module_names(tmp_path):
+    root = project(tmp_path / "draft", {
+        "requirements.txt": "fastapi\n",
+        "a.py": "# = FastAPI()",
+        "a;command.py": "app = FastAPI()",
+        "b.py": "app = FastAPI()",
+    })
+    assert "uvicorn b:app" in assessed(root)["manifest_draft"]

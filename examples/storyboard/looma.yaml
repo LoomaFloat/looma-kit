@@ -1,6 +1,5 @@
 # Раскадровка: ролик со звуком по идее в одну строку.
 # Сервис независимого автора на Looma Float: три модели по очереди.
-# Имя занято сервисом в каталоге: перед `looma dev` и `looma deploy` задайте своё.
 name: storyboard
 runtime: { kind: python, python: "3.12" }
 processes:

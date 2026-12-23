@@ -127,6 +127,13 @@ def test_curator_exports_private_method(tmp_path, api):  # noqa: F811
             timeout=5).read().decode()
         manifest = json.loads(saved)
         assert manifest["name"] == "contracts"
+        (tmp_path / "looma.yaml").write_text(saved)
+        assert manifest_name(tmp_path) == "contracts"
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(urllib.request.Request(
+                url + "/save", data=b"name=app-staging&system=hello", headers=person),
+                timeout=5)
+        assert refused.value.code == 400
         assert manifest["methods"]["chat"]["access"] == "private"
         assert manifest["methods"]["chat"]["body"]["messages"][0]["content"] == "Юрист"
     finally:

@@ -17,7 +17,7 @@
 
 Клиент маркетплейса — заголовок `X-Looma-Client` запроса к сервису
 (`client_of(headers)`). Вызовы для него — `looma.for_client(ref).chat(…)`:
-они записываются на клиента; событие для учёта — `looma.charge("answer", ref)`.
+расход сервиса учитывается с привязкой к клиенту. Событие для учёта — `looma.charge("answer", ref)`.
 
 Действовать в каталоге человека (раздел `account` в looma.yaml): с его
 согласия шлюз кладёт в запрос ключ человека (`person_of(headers)`), и
@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Iterable, Iterator, List, Optional, Union
 
 from loomafloat import config
-from loomafloat.http import (ACCOUNT_KEY_HEADER, Bearer, LoomaError, get_json, open_stream, request,
+from loomafloat.http import (ACCOUNT_KEY_HEADER, Bearer, LoomaError, chat_events, get_json, open_stream, request,
                               send_json)
 
 ImageInput = Union[str, Path, bytes]
@@ -81,16 +81,12 @@ class Video:
         return self.doc.get("status", "")
 
     def refresh(self) -> "Video":
-        if self.id.startswith("method-"):
-            self.doc = Job(self.looma, self.doc).refresh().doc
-        else:
-            self.doc = get_json(self.looma.url(f"/v1/videos/{self.id}"), key=self.looma.key)
+        _, _, data = request("GET", self.looma.url(f"/v1/videos/{_q(self.id)}"),
+                             key=self.looma.key, headers=self.looma._headers())
+        self.doc = json.loads(data)
         return self
 
     def wait(self, *, poll_s: float = 15.0, timeout_s: float = 3 * 3600.0) -> "Video":
-        if self.id.startswith("method-"):
-            self.doc = Job(self.looma, self.doc).wait(poll_s=poll_s, timeout_s=timeout_s).doc
-            return self
         deadline = time.monotonic() + timeout_s
         if self.status not in ("completed", "failed", "cancelled"):
             self.refresh()              # могло досчитаться, пока вызывающий был занят
@@ -107,11 +103,9 @@ class Video:
 
     def content(self) -> bytes:
         """mp4 — когда готово (ждёт, если ещё нет)."""
-        if self.status not in ("completed", "succeeded"):
+        if self.status != "completed":
             self.wait()
-        if self.id.startswith("method-"):
-            return Job(self.looma, self.doc).content()
-        return self.looma.download(f"/v1/videos/{self.id}/content")
+        return self.looma.download(f"/v1/videos/{_q(self.id)}/content")
 
     def save(self, path: Union[str, Path]) -> Path:
         target = Path(path)
@@ -230,12 +224,8 @@ class Job:
 
     def refresh(self) -> "Job":
         url = self.looma.url(f"/v1/jobs/{_q(self.id)}")
-        if self.id.startswith("method-"):
-            # У метода клиент входит в идентификатор владельца операции.
-            _, _, body = request("GET", url, key=self.looma.key, headers=self.looma._headers())
-            self.doc = json.loads(body)
-        else:
-            self.doc = get_json(url, key=self.looma.key)
+        _, _, body = request("GET", url, key=self.looma.key, headers=self.looma._headers())
+        self.doc = json.loads(body)
         return self
 
     def wait(self, *, poll_s: float = 10.0, timeout_s: float = 24 * 3600.0) -> "Job":
@@ -273,7 +263,7 @@ class Job:
 
     def cancel(self) -> "Job":
         _s, _h, body = request("DELETE", self.looma.url(f"/v1/jobs/{_q(self.id)}"),
-                               key=self.looma.key, headers=self.looma._headers() if self.id.startswith("method-") else {})
+                               key=self.looma.key, headers=self.looma._headers())
         if body:
             self.doc = json.loads(body)
         return self
@@ -328,7 +318,7 @@ class Looma:
     def __init__(self, api_url: Optional[str] = None, key: Optional[str] = None,
                  client: Optional[str] = None) -> None:
         self.base = config.api_url(api_url)
-        self.key = config.api_key(key)
+        self.key = config.api_key(key, api=self.base)
         #: Клиент маркетплейса, для которого делаются вызовы моделей.
         self.client = client
         self.apps = Apps(self)
@@ -380,7 +370,7 @@ class Looma:
     def download(self, path: str) -> bytes:
         """Файл результата: API отвечает ссылкой на хранилище (подписанной,
         на час) — за ней идём без ключа: он нужен только API."""
-        headers = self._headers() if path.startswith("/v1/jobs/method-") else {}
+        headers = self._headers()
         status, head, body = request("GET", self.url(path), key=self.key, follow=False,
                                      headers=headers, timeout=CALL_TIMEOUT_S)
         location = {k.lower(): v for k, v in head.items()}.get("location")
@@ -429,21 +419,7 @@ class Looma:
                              headers={"Content-Type": "application/json", **self._headers()},
                              timeout=CALL_TIMEOUT_S)
         with answer:
-            for raw in answer:
-                line = raw.strip()
-                if not line.startswith(b"data:"):
-                    continue
-                data = line[5:].strip()
-                if data == b"[DONE]":
-                    return
-                try:
-                    doc = json.loads(data)
-                except ValueError:
-                    continue
-                if doc.get("error"):
-                    error = doc["error"]
-                    raise LoomaError(0, error.get("message") if isinstance(error, dict)
-                                     else str(error))
+            for doc in chat_events(answer):
                 for choice in doc.get("choices") or []:
                     piece = (choice.get("delta") or {}).get("content")
                     if piece:
@@ -491,9 +467,17 @@ class Looma:
         `input_type`: `query` для поиска, `document` для индексации. Моделям e5 и
         Qwen3 нужны свои префиксы, их подставляет сервер. `dimensions` укорачивает
         вектор у моделей с Matryoshka (вектор перенормирован)."""
-        body = {"model": model, "input": [texts] if isinstance(texts, str) else list(texts),
-                # base64 вдвое легче чисел текстом; читаем так же, как SDK OpenAI.
-                "encoding_format": "base64"}
+        values = [texts] if isinstance(texts, str) else list(texts)
+        body = {"model": model, "input": values}
+        if model.startswith("methods/"):
+            row = next((m for m in self.models(model) if m["id"] == model), {})
+            fields = (row.get("contract") or {}).get("input") or {}
+            if fields.get("input") == "string":
+                if len(values) != 1:
+                    raise LoomaError(400, "этот метод принимает один текст")
+                body["input"] = values[0]
+        else:
+            body["encoding_format"] = "base64"
         if input_type:
             body["input_type"] = input_type
         if dimensions:
@@ -517,8 +501,9 @@ class Looma:
                top_n: Optional[int] = None, build: str = "") -> List[dict]:
         """Документы по убыванию оценки: `{"index", "relevance_score"}`, где
         `index` указывает в `documents`. `top_n`: сколько лучших вернуть."""
-        body = {"model": model, "query": query, "documents": list(documents),
-                "return_documents": False}
+        body = {"model": model, "query": query, "documents": list(documents)}
+        if not model.startswith("methods/"):
+            body["return_documents"] = False
         if top_n:
             body["top_n"] = top_n
         if build:
@@ -612,11 +597,13 @@ class Looma:
         """Задание по номеру: `run_…`, `cmp_…` и другие."""
         return Job(self, {"id": job_id}).refresh()
 
-    def jobs(self, kind: str = "", *, limit: int = 50) -> List[dict]:
+    def jobs(self, kind: str = "", *, limit: int = 50, engine: str = "") -> List[dict]:
         """Свои задания (`GET /v1/jobs`), свежие первыми. `kind` — вид задания:
         `method` — методы, `run`, `image`,
-        `video`; пусто — все."""
+        `video`. Пустое значение возвращает все виды. Для `run` можно
+        ограничить выборку движком через `engine` до применения `limit`."""
         query = urllib.parse.urlencode({**({"type": kind} if kind else {}),
+                                        **({"engine": engine} if engine else {}),
                                         "limit": int(limit)})
         _, _, data = request("GET", self.url(f"/v1/jobs?{query}"), key=self.key, headers=self._headers())
         return (json.loads(data) if data else {}).get("data") or []

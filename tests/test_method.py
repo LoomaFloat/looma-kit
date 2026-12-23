@@ -201,21 +201,25 @@ def test_media_protocol_job_and_video_client(monkeypatch):
         return {"id": "method-123", "status": "queued", "type": "method", "data": []}
     def fetch(verb, url, **kw):
         assert kw["headers"]["X-Looma-Client"] == "user"
-        assert "/v1/jobs/method-123" in url
+        expected = "/v1/videos/" if video_call else "/v1/jobs/"
+        assert expected + "method-123" in url
         if url.endswith("/content"):
             return 200, {}, b"media"
-        return 200, {}, json.dumps({"id": "method-123", "status": "succeeded"}).encode()
+        state = "succeeded" if expected == "/v1/jobs/" else "completed"
+        return 200, {}, json.dumps({"id": "method-123", "status": state}).encode()
     monkeypatch.setattr(sdk, "request", fetch)
     monkeypatch.setattr(sdk, "send_json", post)
     monkeypatch.setattr(who, "models", lambda q: [{"id": q, "mode": "sync"}])
+    video_call = False
     assert who.image(model, "pic") == []
     assert posted.pop() == {"model": model, "prompt": "pic"}
     monkeypatch.setattr(who, "models", lambda q: [{"id": q, "mode": "job"}])
     assert who.image(model, "pic") == [b"media"]
     assert posted.pop() == {"type": "image", "input": {"model": model, "prompt": "pic"}}
+    video_call = True
     video = who.video(model, "movie").wait(timeout_s=0)
     assert posted.pop() == {"model": model, "prompt": "movie"}
-    assert video.status == "succeeded" and video.content() == b"media"
+    assert video.status == "completed" and video.content() == b"media"
 
 
 def test_client_exports_resolve():

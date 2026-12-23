@@ -58,7 +58,7 @@ def say(text: str = "") -> None:
 
 def _looma(args) -> Looma:
     looma = Looma(api_url=getattr(args, "api", None))
-    looma.key = config.user_key()
+    looma.key = config.user_key(looma.base)
     if not looma.key:
         raise Stop("нет ключа: `looma login` (или переменная LOOMA_API_KEY)")
     return looma
@@ -208,7 +208,7 @@ def cmd_port(args) -> None:
 
 def cmd_validate(args) -> None:
     looma = Looma(api_url=getattr(args, "api", None))
-    looma.key = config.user_key()
+    looma.key = config.user_key(looma.base)
     try:
         result = ops.validate(looma if looma.key else None, _here(Path(args.dir)))
     except (ops.OpError, PackError) as exc:
@@ -258,7 +258,9 @@ def cmd_models(args) -> None:
         return
     width = max(len(m["id"]) for m in rows)
     for m in sorted(rows, key=lambda m: (m.get("kind") or "", m["id"])):
-        state = "спит" if m.get("status") == "cold" else "отвечает"
+        state = {"cold": "спит", "ready": "отвечает"}.get(m.get("status"), m.get("status") or "")
+        if m.get("contract"):
+            state = (m.get("mode") or "sync") + " · " + json.dumps(m["contract"], ensure_ascii=False)
         context = f" · контекст {m['context']}" if m.get("context") else ""
         vector = f" · вектор {m['dimensions']}" if m.get("dimensions") else ""
         # Доступные сборки модели.
@@ -508,8 +510,7 @@ def _comfy_runs(looma, args) -> None:
         raise Stop(f"один вызов подробно: `looma job {args.graph}`; снять: `looma job "
                    f"{args.graph} --cancel`")
     try:
-        found = [doc for doc in looma.jobs("run", limit=50)
-                 if ops.is_comfy((doc.get("detail") or {}).get("engine"))]
+        found = looma.jobs("run", limit=50, engine=ops.COMFY_ENGINE)
     except LoomaError as exc:
         raise Stop(str(exc)) from None
     if args.json:
@@ -1124,6 +1125,8 @@ def cmd_call(args) -> None:
         say(f"дождаться и забрать: `looma job {job.id} --wait --out .` (файл ляжет в "
             "текущую папку под номером задания)")
         return
+    if args.wait_not and (args.embed is not None or args.rerank is not None):
+        raise Stop("--async не поддерживается для --embed и --rerank")
     if getattr(args, "embed", None) is not None:
         vectors = looma.embed(model, args.embed or args.text or "", **pin)
         say(f"векторов {len(vectors)}, длина {len(vectors[0]) if vectors else 0}")
@@ -1138,10 +1141,13 @@ def cmd_call(args) -> None:
         for row in looma.rerank(model, args.rerank, args.doc, **pin):
             say(f"  {row['relevance_score']:.4f}  {args.doc[row['index']][:80]}")
         return
+    auto_body = None
     if args.image is None and args.video is None and args.path is None \
             and args.data is None and not args.data_file:
-        # Без флагов берём первый протокол модели из каталога.
-        kind = _kind_of(looma, model)
+        # Без флагов берём основной протокол из каталога.
+        kind = ops.kind_of(looma, model)
+        if args.wait_not and kind not in ("image", "video", "api"):
+            raise Stop(f"{model}: --async не поддерживается для {kind}")
         if kind in ("embedding", "rerank"):
             if kind == "embedding" or not args.doc:
                 if kind == "rerank":
@@ -1168,6 +1174,7 @@ def cmd_call(args) -> None:
             args.video = args.text or ""
         elif kind == "api":
             args.path = "/"
+            auto_body = args.text or None
     if args.image is not None:
         pngs = looma.image(model, args.image, images=args.source or None,
                            **pin)
@@ -1187,7 +1194,8 @@ def cmd_call(args) -> None:
     if args.path is not None or args.data is not None or args.data_file or args.wait_not:
         headers = dict(item.split(":", 1) for item in args.header or [] if ":" in item)
         headers = {k.strip(): v.strip() for k, v in headers.items()}
-        answer = looma.run(model, args.path or "/", method=args.method, body=_body_of(args),
+        answer = looma.run(model, args.path or "/", method=args.method,
+                           body=auto_body if auto_body is not None else _body_of(args),
                            headers=headers, wait=not args.wait_not, **pin)
         if hasattr(answer, "doc"):
             for line in ops.job_lines(answer.doc):
@@ -1198,16 +1206,15 @@ def cmd_call(args) -> None:
                                         if answer.headers.get("x-looma-units") else ""))
         _write_or_say(answer.content, args.out, answer.headers.get("content-type", ""))
         return
-    pieces = looma.chat_stream(model, args.text or "Привет! Ответь одним словом.", **pin)
+    prompt = args.text or "Привет! Ответь одним словом."
+    if model.startswith("methods/"):
+        say(looma.chat(model, prompt, **pin))
+        return
+    pieces = looma.chat_stream(model, prompt, **pin)
     for piece in pieces:
         sys.stdout.write(piece)
         sys.stdout.flush()
     say("")
-
-
-def _kind_of(looma, model: str) -> str:
-    """Род модели из каталога (`ops.kind_of`)."""
-    return ops.kind_of(looma, model)
 
 
 def _how_to_use(made: dict) -> str:
@@ -1244,7 +1251,7 @@ def cmd_job(args) -> None:
     job = looma.job(args.id)
     if args.cancel:
         job.cancel()
-        say(f"{job.id}: снято")
+        say(f"{job.id}: {job.status}")
         return
     if args.wait or args.out:
         last = None
@@ -1684,7 +1691,7 @@ def parser() -> argparse.ArgumentParser:
     p = command("models", cmd_models, "модели каталога: имя, тип, отвечает или спит; с "
                                       "запросом ищет модель по имени или адресу весов")
     p.add_argument("query", nargs="?", default="",
-                   help="имя модели, прежнее имя или адрес весов HuggingFace (Qwen/Qwen3-8B)")
+                   help="имя модели или адрес весов HuggingFace (Qwen/Qwen3-8B)")
 
     p = command("hf", cmd_hf, "аккаунты HuggingFace: подтвердить, что веса ваши, входом "
                               "через HuggingFace")
@@ -2003,7 +2010,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser().parse_args(argv)
     try:
         args.handler(args)
-    except Stop as exc:
+    except (Stop, ops.OpError) as exc:
         print(f"looma: {exc}", file=sys.stderr)
         return 1
     except LoomaError as exc:

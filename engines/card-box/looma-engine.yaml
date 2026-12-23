@@ -5,9 +5,10 @@ name: card-box
 title: Учебный движок на видеокарте
 text: Отвечает, какую видеокарту видит и сколько на ней памяти. Образец образа в песочнице с видеокартой.
 kinds: [text]
-image:
-  dockerfile: Dockerfile
-  port: 8000
+environment:
+  image:
+    dockerfile: Dockerfile
+    port: 8000
 weights: none
 requires:
   device: [cuda]

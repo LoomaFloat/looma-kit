@@ -88,8 +88,9 @@ edited = looma.image("Qwen/Qwen-Image-2.1", "надень шляпу", images=[p
 mp4 = looma.video("MiniMaxAI/MiniMax-H3", "A red fox in a snowy forest", wait=True).content()
 ```
 
-**Клиенты маркетплейса.** Если в манифесте `access: clients`, записывайте вызовы
-моделей на клиента: `looma.for_client(client_of(request.headers)).chat(...)`. Без SDK
+**Клиенты маркетплейса.** Если в манифесте `access: clients`, передавайте клиента
+для статистики сервиса. Вызов модели относится к себестоимости сервиса.
+Вызовите `looma.for_client(client_of(request.headers)).chat(...)`. Без SDK
 передайте заголовок `X-Looma-Client` из входящего запроса в запрос к модели. Готовый
 результат отметьте событием: `looma.charge("answer", client)`, имя события берётся из
 раздела `events` манифеста.

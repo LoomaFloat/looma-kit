@@ -335,7 +335,7 @@ def test_stats_reads_like_a_report(api, capsys, tmp_path, monkeypatch):
     assert "клиенты: всего 2, новых 1, заходили 2" in out
     assert "Ответ 3 (клиентов: 2)" in out and "chat: вызовы 1, токены 1000/500, 0,30 ₽" in out
     assert "Qwen-Image-2.1: вызовы 1, изображения 2, —" in out
-    assert "себестоимость: 0,30 ₽" in out and "нет в прайсе (не посчитаны): Qwen-Image-2.1" in out
+    assert "себестоимость: 0,30 ₽" in out and "нет записи о расходе: Qwen-Image-2.1" in out
     assert "looma dev: вызовы моделей 3" in out and "cl_bob" in out
 
 
@@ -568,7 +568,7 @@ def test_nodes_from_the_terminal(api, capsys):
     assert code == 0 and "своих узлов нет" in out
     code, out, err = run(capsys, "node", "connect", "--label", "Мастерская")
     assert code == 0, err
-    assert "docker run -d --gpus all gihpee/looma-agent:1.0.0 --key looma_secretkey1" in out
+    assert "docker run -d --gpus all gihpee/looma-agent:2.0.0 --key looma_secretkey1" in out
     assert "показывается один раз" in out
     code, out, _err = run(capsys, "node", "list")
     assert "home-1 «Мастерская»: ждёт подключения" in out and "работает только на вас" in out
@@ -866,7 +866,7 @@ def test_models_by_weights_address_and_hf_accounts(api, capsys, monkeypatch):
     подтверждают входом через HuggingFace."""
     base, state = api
     login(base, capsys)
-    state.models = [{"id": "Qwen/Qwen3-8B", "kind": "text", "status": "cold",
+    state.models = [{"id": "Qwen/Qwen3-8B", "kind": "text", "kinds": ["text"], "status": "cold",
                      "aliases": ["qwen-8b"], "weights": "Qwen/Qwen3-8B"},
                     {"id": "chat-model", "kind": "text", "status": "ready"}]
     code, out, _err = run(capsys, "models", "qwen/qwen3-8b")
@@ -895,7 +895,7 @@ def test_builds_list_add_attach_and_pinned_call(api, capsys):
     закреплённый пробный вызов."""
     base, state = api
     login(base, capsys)
-    state.models = [{"id": "Qwen/Qwen3-8B", "kind": "text", "status": "ready",
+    state.models = [{"id": "Qwen/Qwen3-8B", "kind": "text", "kinds": ["text"], "status": "ready",
                      "builds": ["looma/torch", "looma/vllm"], "automatic_builds": ["looma/torch"]}]
     code, out, _err = run(capsys, "models")
     assert code == 0 and "сборки looma/torch, looma/vllm" in out
@@ -992,7 +992,7 @@ def test_версия_образом_ведёт_в_build_list(api, capsys, tmp_p
     assert "собирает образ" in out and "ход виден в `looma build list`" in out
 
 
-def test_imported_recipe_method(api, capsys, monkeypatch):
+def test_removed_address_commands(capsys):
     for action in ("submit", "unpublish", "close", "check", "rm"):
         with pytest.raises(SystemExit):
             run(capsys, "address", action, "anna/demo")
@@ -1025,3 +1025,77 @@ def test_private_models_created_once_and_guarded():
     with pytest.raises(ops.OpError):
         ops._private_models(api, manifest, "example", print)
     assert api.entries.create.call_count == 1
+
+
+def test_login_is_bound_to_the_api_and_does_not_reuse_a_temp_file(monkeypatch, tmp_path):
+    cfg = tmp_path / "config.json"
+    monkeypatch.setenv("LOOMA_CONFIG", str(cfg))
+    for name in ("LOOMA_API_KEY", "LOOMA_APP_TOKEN", "LOOMA_API_URL"):
+        monkeypatch.delenv(name, raising=False)
+    old = cfg.with_suffix(".tmp")
+    old.write_text("untouched")
+    config.save({"api_url": "https://a.example", "key": "sample"})
+    assert old.read_text() == "untouched"
+    assert Looma(api_url="https://a.example/v1").key == "sample"
+    assert not Looma(api_url="https://b.example").key
+    monkeypatch.setenv("LOOMA_API_URL", "https://b.example")
+    assert not config.user_key()
+    assert Looma(key="explicit").key == "explicit"
+
+
+def test_retries_are_limited_to_reads_after_a_response(monkeypatch):
+    import urllib.error
+    from loomafloat import http
+
+    calls = []
+    def busy(self, request, **kwargs):
+        calls.append(request.get_method())
+        raise urllib.error.HTTPError(request.full_url, 429, "", {"Retry-After": "invalid"}, None)
+    monkeypatch.setattr(http.urllib.request.OpenerDirector, "open", busy)
+    monkeypatch.setattr(http.time, "sleep", lambda _: None)
+    for method in ("POST", "GET"):
+        with pytest.raises(LoomaError) as err:
+            http.request(method, "https://api.example/test", key="sample")
+        assert err.value.status == 429
+    assert calls == ["POST"] + ["GET"] * (http.RETRIES_429 + 1)
+
+
+def test_authenticated_api_and_stream_do_not_forward_headers_on_redirect():
+    import http.server
+    import threading
+    from loomafloat import http as kit_http
+
+    seen = []
+    class Server(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            self.send_response(302 if self.path == "/start" else 200)
+            self.send_header("Location", "/end")
+            self.end_headers()
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Server) as srv:
+        worker = threading.Thread(target=srv.serve_forever, daemon=True)
+        worker.start()
+        try:
+            for fn in (kit_http.request, kit_http.open_stream):
+                with pytest.raises(LoomaError) as err:
+                    fn("GET", f"http://127.0.0.1:{srv.server_port}/start", key="sample")
+                assert err.value.status == 302
+        finally:
+            srv.shutdown()
+            worker.join(timeout=3)
+    assert seen == ["/start", "/start"]
+
+
+def test_comfy_runs_engine_filter(api, capsys):
+    base, state = api
+    login(base, capsys)
+    state.computes = {
+        str(i): {"id": f"cmp_{i}", "created_at": i,
+                 "detail": {"engine": "author/other" if i else "looma/comfyui"}}
+        for i in range(60)
+    }
+    code, out, err = run(capsys, "comfy", "runs", "--json")
+    assert code == 0, err
+    assert [r["id"] for r in json.loads(out)] == ["cmp_0"]
+    assert state.job_lists == [{"type": "run", "limit": "50", "engine": "looma/comfyui"}]

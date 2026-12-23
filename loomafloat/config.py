@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from pathlib import Path
 from typing import Optional
 
@@ -40,11 +41,13 @@ def load() -> dict:
 def save(doc: dict) -> Path:
     target = path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_suffix(".tmp")
-    fd = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as handle:
-        json.dump(doc, handle, ensure_ascii=False, indent=2)
-    os.replace(temporary, target)
+    fd, temporary = tempfile.mkstemp(prefix=".login-", dir=target.parent)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            json.dump(doc, handle, ensure_ascii=False, indent=2)
+        os.replace(temporary, target)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
     return target
 
 
@@ -67,15 +70,22 @@ def api_url(explicit: Optional[str] = None) -> str:
                     or DEFAULT_API)
 
 
-def user_key() -> str:
+def _saved_key(api: Optional[str]) -> str:
+    doc = load()
+    if base_url(doc.get("api_url", "")) != api_url(api):
+        return ""
+    return doc.get("key", "")
+
+
+def user_key(api: Optional[str] = None) -> str:
     """Ключ человека — для CLI и MCP. Токен сервиса (`LOOMA_APP_TOKEN`) — для
     кода сервиса: после `eval "$(looma dev env)"` CLI остаётся со своим ключом."""
-    return (os.environ.get("LOOMA_API_KEY", "") or load().get("key", "")).strip()
+    return (os.environ.get("LOOMA_API_KEY", "") or _saved_key(api)).strip()
 
 
-def api_key(explicit: Optional[str] = None) -> str:
+def api_key(explicit: Optional[str] = None, *, api: Optional[str] = None) -> str:
     return (explicit or os.environ.get("LOOMA_API_KEY", "") or os.environ.get("LOOMA_APP_TOKEN", "")
-            or load().get("key", "")).strip()
+            or _saved_key(api)).strip()
 
 
 __all__ = ["DEFAULT_API", "KEYS_PAGE", "api_key", "api_url", "base_url", "forget", "load", "path",

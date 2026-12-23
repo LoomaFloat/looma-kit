@@ -4,5 +4,5 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY echo_engine ./echo_engine
 ENV PYTHONUNBUFFERED=1
-# Команду запуска площадка берёт отсюда, если в манифесте нет image.command.
+# Команду запуска площадка берёт отсюда, если в манифесте нет command.
 CMD ["python", "-m", "echo_engine.server"]

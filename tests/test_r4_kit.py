@@ -1,6 +1,4 @@
-"""Четвёртый круг (часть И, п. 20): kit против подставного API, который отвечает
-как оркестратор. Перенесено из тестов проверяющего; тесты вне части И («Было
-раньше, вне пунктов ревью») пропущены с причиной.
+"""Kit против локального HTTP API. Вызовы сборок по именам и по номеру строки.
 
 Запуск из looma-kit:
 PYTHONPATH=.:tests ../looma/orchestrator/.venv/bin/python -m pytest \
@@ -30,7 +28,7 @@ MP4 = b"\x00\x00\x00\x18ftypmp42" + b"v" * 20
 class St:
     def __init__(self):
         self.calls = []
-        self.server_version = "new"      # new: 97e356c, old: 20c2ccb
+        self.attach_conflict = False
         self.attached_rows = {}           # (model, build) -> строка
         self.jobs = {
             "image_abc": {"id": "image_abc", "object": "job", "type": "image",
@@ -97,10 +95,10 @@ def handler(st: St):
                                   kind="application/octet-stream")
             if path == "/v1/models":
                 return self._send(200, {"object": "list", "data": [
-                    {"id": "anna/portrait", "kind": "image"},
-                    {"id": "anna/clip", "kind": "video"},
-                    {"id": "anna/api", "kind": "api"},
-                    {"id": "Qwen/Qwen3-8B", "kind": "chat"}]})
+                    {"id": "anna/portrait", "kind": "image", "kinds": ["image"]},
+                    {"id": "anna/clip", "kind": "video", "kinds": ["video"]},
+                    {"id": "anna/api", "kind": "api", "kinds": ["api"]},
+                    {"id": "Qwen/Qwen3-8B", "kind": "text", "kinds": ["text"]}]})
             if path == "/v1/jobs" and method == "POST":
                 doc = json.loads(body)
                 kind = doc["type"]
@@ -148,11 +146,8 @@ def handler(st: St):
                     return self._send(200, {"id": 41, "label": f"alice/{doc['name']}",
                                             "build": doc["build"], "personal": True})
                 if key in st.attached_rows:
-                    if st.server_version == "old":
-                        return self._err(409, f"такая модель уже есть: {doc['model']}, и сборка "
-                                              f"{doc['build']} у неё есть. Её зовут по имени "
-                                              f"{doc['model']}, заводить вторую не нужно",
-                                         "model_exists")
+                    if st.attach_conflict:
+                        return self._err(409, "конфликт присоединения", "model_exists")
                     row = st.attached_rows[key]
                     return self._send(200, {"id": row["id"], "label": row["label"],
                                             "build": doc["build"], "already": True})
@@ -161,17 +156,10 @@ def handler(st: St):
                                         "build": doc["build"]})
             if path == "/api/builds/detach":
                 doc = json.loads(body)
-                if st.server_version == "old":
-                    # 20c2ccb: только {id}.
-                    try:
-                        int(doc.get("id"))
-                    except (TypeError, ValueError):
-                        return self._err(400, "id: номер строки сборки модели")
-                    return self._send(200, {"id": doc["id"], "removed": True})
                 if doc.get("id") is None:
-                    # 97e356c: row_of_build нашёл строку чужого присоединения,
-                    # services.detach отказывает текстом с номером строки.
-                    # Оркестратор части И: один и тот же отказ без номера строки.
+                    row = st.attached_rows.pop((doc.get("model"), doc.get("build")), None)
+                    if row is not None:
+                        return self._send(200, {"id": row["id"], "removed": True})
                     return self._err(404, f"сборки {doc.get('build')} у модели "
                                           f"{doc.get('model')} у вас нет")
                 return self._send(200, {"id": doc["id"], "removed": True})
@@ -350,19 +338,19 @@ def test_mcp_описание_job_префиксы_как_у_сервера():
 
 
 # ------------------------------------------------------------ сборки
-def test_attach_повтор_новый_сервер(srv, capsys):
+def test_attach_повтор_идемпотентен(srv, capsys):
     run(capsys, "build", "attach", "Qwen/Qwen3-8B", "bob/v100")
     code, out, err = run(capsys, "build", "attach", "Qwen/Qwen3-8B", "bob/v100")
     assert code == 0, err
     assert out.strip() == "сборка bob/v100 уже присоединена к модели Qwen/Qwen3-8B: вторая не нужна"
 
 
-def test_attach_повтор_старый_сервер(srv, capsys):
+def test_attach_конфликт_не_считается_успехом(srv, capsys):
     base, st = srv
-    st.server_version = "old"
+    st.attach_conflict = True
     run(capsys, "build", "attach", "Qwen/Qwen3-8B", "bob/v100")
     code, out, err = run(capsys, "build", "attach", "Qwen/Qwen3-8B", "bob/v100")
-    assert code == 1 and "409: такая модель уже есть" in err
+    assert code == 1 and "409: конфликт присоединения" in err
 
 
 def test_attach_own_повтор_без_слова_уже(srv, capsys):
@@ -380,42 +368,41 @@ def test_mcp_attach_повтор(srv):
     assert made["already"] and "уже присоединена" in made["note"] and "next" not in made
 
 
-def test_detach_по_имени_новый_сервер_чужая(srv, capsys):
-    """Новый сервер: не присоединивший и не владелец получает «сборки 57 у вас
-    нет», с номером строки вместо имени."""
+def test_detach_по_имени_чужая(srv, capsys):
+    """Отказ не раскрывает идентификатор чужой строки."""
     code, out, err = run(capsys, "build", "detach", "Qwen/Qwen3-8B", "bob/v100")
     assert code == 1
     assert "57" not in err and "bob/v100" in err, err
 
 
-@pytest.mark.skip(reason="вне части И: на стенде оркестратор 97e356c, отцепление по имени "
-                         "он понимает; старого сервера 20c2ccb больше нет")
-def test_detach_по_имени_старый_сервер(srv, capsys):
-    """Выпуск v0.9.3 уже у авторов, оркестратор 97e356c не выкачен: на 20c2ccb
-    отцепление по имени получает непонятный 400."""
-    base, st = srv
-    st.server_version = "old"
-    code, out, err = run(capsys, "build", "detach", "Qwen/Qwen3-8B", "bob/v100")
-    assert code == 1
-    assert "id: номер строки сборки модели" not in err, err
+def test_detach_по_имени_владельцем(srv, capsys):
+    _, st = srv
+    model, build = "Qwen/Qwen3-8B", "bob/v100"
+    assert run(capsys, "build", "attach", model, build)[0] == 0
+    code, _, err = run(capsys, "build", "detach", model, build)
+    assert code == 0, err
+    sent = [json.loads(body) for method, path, body, _ in st.calls
+            if method == "POST" and path == "/api/builds/detach"]
+    assert sent == [{"model": model, "build": build}]
+    assert (model, build) not in st.attached_rows
 
 
 # ------------------------------------------------------------ номер kit
 def test_номер_0101_везде(srv, capsys):
     kit = Path(loomafloat.__file__).resolve().parent.parent
-    assert loomafloat.__version__ == "0.15.1"
-    assert http.USER_AGENT == "loomafloat/0.15.1"
-    assert 'version = "0.15.1"' in (kit / "pyproject.toml").read_text()
-    assert 'name = "loomafloat"\nversion = "0.15.1"' in (kit / "uv.lock").read_text()
-    assert json.loads((kit / ".claude-plugin/plugin.json").read_text())["version"] == "0.15.1"
+    assert loomafloat.__version__ == "0.16.0"
+    assert http.USER_AGENT == "loomafloat/0.16.0"
+    assert 'version = "0.16.0"' in (kit / "pyproject.toml").read_text()
+    assert 'name = "loomafloat"\nversion = "0.16.0"' in (kit / "uv.lock").read_text()
+    assert json.loads((kit / ".claude-plugin/plugin.json").read_text())["version"] == "0.16.0"
     for skill in (kit / "skills").glob("*/SKILL.md"):
-        assert 'version: "0.15.1"' in skill.read_text(), skill
+        assert 'version: "0.16.0"' in skill.read_text(), skill
     code, out, err = run(capsys, "job", "image_abc")
     base, st = srv
-    assert {ua for *_x, ua in st.calls} == {"loomafloat/0.15.1"}
+    assert {ua for *_x, ua in st.calls} == {"loomafloat/0.16.0"}
     with pytest.raises(SystemExit):
         cli.main(["--version"])
-    assert capsys.readouterr().out.strip() == "looma 0.15.1"
+    assert capsys.readouterr().out.strip() == "looma 0.16.0"
 
 
 def test_совет_обновить_kit_велит_заново_поставить_skills():

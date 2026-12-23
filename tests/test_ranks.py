@@ -50,22 +50,22 @@ def test_манифесты_образцов_читаются_с_тополог�
     ring = reader(ENGINES / "ring")
     assert ring == {"name": "ring", "kinds": ["text"],
                     "command": ["python", "-m", "ring_engine.server"],
-                    "ranks": (2, 2), "cards": 1, "boxed": False,
+                    "ranks": (2, 2), "cards": 1,
                     "environment": {"kind": "python", "declared": False},
                     "device": ["cuda", "mps", "cpu"]}
     layers = reader(ENGINES / "layers")
     assert layers["ranks"] == (2, 4) and layers["command"][-1] == "layers_engine.server"
     assert reader(ENGINES / "echo")["ranks"] == (1, 1)
-    assert reader(ENGINES / "echo-box")["boxed"] is True
+    assert reader(ENGINES / "echo-box")["environment"]["dockerfile"] == "Dockerfile"
 
 
 def test_команда_списком_строк_без_yaml(tmp_path, reader):
     (tmp_path / "looma-engine.yaml").write_text(
         "name: x\ncommand:\n  - python\n  - -m\n  - x.server   # вход\n"
         "topology:\n  cards: 1\n  ranks: 3\n")
-    assert reader(tmp_path) == {"name": "x", "kinds": [],
+    assert reader(tmp_path) == {"name": "x", "kinds": ["api"],
                                 "command": ["python", "-m", "x.server"],
-                                "ranks": (3, 3), "cards": 1, "boxed": False,
+                                "ranks": (3, 3), "cards": 1,
                                 "environment": {"kind": "python", "declared": False},
                                 "device": ["cuda"]}
 
@@ -164,9 +164,14 @@ def test_ready_и_forward_как_у_агента():
         assert _post(channel.url + "/ready", b'{"port": 9000}', task)[0] == 200
         assert _post(channel.url + "/ready", b"{}", task)[0] == 400
         status, body = _post(channel.url + "/forward",
-                             b'{"ports": {"0": [29500], "1": [29501]}}', task)
+                             b'{"ports": {"0": [29500], "1": [29501]},'
+                             b'"hosts": {"0": "127.0.0.10", "1": "127.0.0.11"}}', task)
         assert status == 200 and json.loads(body) == {"listening": 0, "ranks": []}
-        assert _post(channel.url + "/forward", b'{"ports": [29500]}', task)[0] == 502
+        for bad in (b'{"ports": [29500]}', b'{"ports": {"0": [1]}}',
+                    b'{"external": [42], "hosts": {"0":"0.0.0.0"}}',
+                    b'{"external": [true], "hosts": {"0":"127.0.0.1"}}',
+                    b'{"external": [42,42], "hosts": {"0":"127.0.0.1"}}'):
+            assert _post(channel.url + "/forward", bad, task)[0] == 502
         assert _post(channel.url + "/forward", b"{}", task)[0] == 502
         assert _post(channel.url + "/forward", b"no", task)[0] == 400
         other = {"X-Looma-Task": "other-r0"}
@@ -317,10 +322,11 @@ def test_переменные_договора_у_каждого_ранга(tmp_
 def test_cli_engine_run_отказы(capsys, tmp_path):
     code = cli.main(["engine", "run", str(ENGINES / "ring"), "--ranks", "5"])
     assert code == 1 and "движок объявил рангов 2" in capsys.readouterr().err
-    code = cli.main(["engine", "run", str(ENGINES / "echo-box")])
-    assert code == 1 and "одним рангом в песочнице" in capsys.readouterr().err
     code = cli.main(["engine", "run", str(tmp_path)])
     assert code == 1 and "нет looma-engine.yaml" in capsys.readouterr().err
+    (tmp_path / "looma-engine.yaml").write_text("name: bad\nimage: {}\n")
+    code = cli.main(["engine", "run", str(tmp_path)])
+    assert code == 1 and "environment.image" in capsys.readouterr().err
 
 
 def test_ранг_0_кольца_готов_когда_отозвались_остальные(monkeypatch):
@@ -560,3 +566,14 @@ def test_версия_движка_без_памяти_машины_показы
     assert not any("память машины" in line for line in ops.layer_lines(
         {"ref": "anna/llm", "kind": "engine", "versions": [
             {"number": 1, "status": "approved", "source": {"upload": "x"}}]}))
+
+
+@pytest.mark.parametrize("spec, expected", [
+    ("text", ["text"]),
+    ("\n  - video\n  - text\n  - video", ["video", "text"]),
+    ("\n- image\n- api", ["image", "api"]),
+    ("[]", ["api"]),
+])
+def test_manifest_protocols(reader, tmp_path, spec, expected):
+    (tmp_path / "looma-engine.yaml").write_text(f"name: x\nkinds: {spec}\nweights: none\n")
+    assert reader(tmp_path)["kinds"] == expected
