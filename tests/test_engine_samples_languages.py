@@ -164,8 +164,8 @@ def test_frames_video_answers_with_a_file(served, tmp_path):
     assert "kinds: [video]" in _manifest("frames-video")
     engine = served("frames-video", "frames_video", {"fps": 10})
     health = json.loads(_call(engine, "GET", "/health")[2])
-    assert health["capabilities"] == {"video": {"tasks": ["frames"], "inputs": [],
-                                               "limits": {"seconds": 10}}}
+    assert health["status"] == "ok" and "capabilities" not in health
+    assert "tasks: [frames]" in _manifest("frames-video")
     for unsupported in ({"task": "edit"}, {"conditions": [{"type": "image"}]}):
         assert _call(engine, "POST", "/v1/videos", {"prompt": "x", **unsupported})[0] == 400
     got = {}
@@ -185,7 +185,7 @@ def test_frames_video_answers_with_a_file(served, tmp_path):
     assert body == b"\x00\x00\x00\x08ftyp"
     assert got == {"width": 320, "height": 180, "count": 30, "sizes": {320 * 180 * 3}}
     # Секунды ролика движок называет сам: по ним площадка считает вызов.
-    assert head["X-Looma-Units"] == "3.000"
+    assert "X-Looma-Units" not in head
     assert _call(engine, "POST", "/v1/videos", {"prompt": "x", "seconds": 60})[0] == 400
     assert _call(engine, "POST", "/v1/videos", {"prompt": "x", "size": "321x180"})[0] == 400
     assert _call(engine, "POST", "/v1/videos", {"prompt": ""})[0] == 400

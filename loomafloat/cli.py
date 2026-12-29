@@ -1202,8 +1202,7 @@ def cmd_call(args) -> None:
                 say(line)
             say(f"дождаться и забрать: `looma job {answer.id} --wait --out результат`")
             return
-        say(f"ответ {answer.status}" + (f", единиц {answer.headers['x-looma-units']}"
-                                        if answer.headers.get("x-looma-units") else ""))
+        say(f"ответ {answer.status}")
         _write_or_say(answer.content, args.out, answer.headers.get("content-type", ""))
         return
     prompt = args.text or "Привет! Ответь одним словом."

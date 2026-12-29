@@ -18,9 +18,7 @@
 и служба получает `POST /primes?upto=1000000`.
 
 Счёт. Вызов стоит столько, сколько назначил владелец модели. Один вызов —
-одна единица; служба может назвать другое число заголовком ответа
-`X-Looma-Units`. Здесь поиск простых чисел считается по миллионам проверенных
-чисел, остальное по вызову. Ответ со статусом 400 и выше не считается.
+одна единица. Ответ со статусом 400 и выше не считается.
 
 Долгое вычисление. Клиент может не ждать ответа: тот же запрос с заголовком
 `Prefer: respond-async` площадка принимает заданием и доводит до конца сама.
@@ -199,7 +197,7 @@ class Handler(BaseHTTPRequestHandler):
                        X_Looma_Progress=str(percent), Retry_After="2")
         else:
             # Итог: обычный ответ. Своя единица счёта здесь секунды работы.
-            self._json(200, state["result"], X_Looma_Units=str(state["total"]))
+            self._json(200, state["result"])
 
     def _primes(self, url) -> None:
         self._body()
@@ -213,10 +211,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         began = time.time()
         found = primes_upto(upto)
-        # Своя единица счёта: миллион проверенных чисел, не меньше одной.
-        units = max(1.0, upto / 1_000_000)
-        self._json(200, {"upto": upto, "primes": found, "seconds": round(time.time() - began, 3)},
-                   X_Looma_Units=f"{units:g}")
+        self._json(200, {"upto": upto, "primes": found, "seconds": round(time.time() - began, 3)})
 
     def _count(self, url) -> None:
         """Ответ по частям: клиент видит каждую строку, как только она готова."""

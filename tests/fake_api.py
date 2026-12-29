@@ -344,7 +344,7 @@ def make_handler(state: State):
                 item = runs.get(run_id)
                 if item is None:
                     return self._error(404, "нет")
-                if path.endswith("/graph"):
+                if path.endswith("/artifacts/graph"):
                     # Граф черновика ComfyUI, как его прислали.
                     found = state.__dict__.get("run_graphs", {}).get(run_id)
                     return self._send(200, found) if found else \
@@ -467,10 +467,10 @@ def make_handler(state: State):
                                       "environment": version.get("environment")
                                       or {"kind": "python", "requirements": []}})
                 return self._send(200, {"engines": found})
-            if path == "/api/comfyui/extensions":
+            if path == "/v1/engines/looma/comfyui/extensions":
                 return self._send(200, {"extensions": [COMFY_SET]})
-            if path == "/api/comfyui/editor" and method == "POST":
-                return self._send(200, {"url": "https://comfyui.apps.example.ru/"})
+            if path == "/api/public/market/listings/comfyui" and method == "GET":
+                return self._send(200, {"channels":{"web": "https://comfyui.apps.example.ru/"}})
             if path == "/api/weights" or path.startswith("/api/weights/"):
                 return self._weights(method, path, body)
             if path == "/api/market/consents" or path.startswith("/api/market/consents/"):
@@ -500,8 +500,8 @@ def make_handler(state: State):
                 rows.sort(key=lambda r: r.get("created_at") or 0, reverse=True)
                 return self._send(200, {"object": "list",
                                         "data": rows[:int(query.get("limit") or 50)]})
-            if path == "/api/comfyui/inspect":
-                graph = (json.loads(body) or {}).get("graph") or {}
+            if path == "/v1/engines/looma/comfyui/inspect":
+                graph = (json.loads(body) or {}).get("input") or {}
                 if "nodes" in graph and "links" in graph:
                     return self._error(400, "это граф в формате редактора; нужен API-формат")
                 unknown = sorted({n["class_type"] for n in graph.values()

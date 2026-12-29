@@ -379,6 +379,17 @@ class Looma:
         return body
 
     # ------------------------------------------------------------ модели
+    def artifact(self, job_id: str, role: str):
+        """Read a job artifact by its declared role under the caller's authority."""
+        return get_json(self.url(f"/v1/jobs/{_q(job_id)}/artifacts/{_q(role)}"), key=self.key)
+
+    def profiles(self) -> dict:
+        """Публичные протоколы и режимы этой установки."""
+        data = get_json(self.url("/v1/profiles"), key=self.key)
+        if data.get("version") != 1 or not isinstance(data.get("profiles"), list):
+            raise LoomaError(502, "Неизвестный формат реестра протоколов")
+        return data
+
     def models(self, query: str = "") -> List[dict]:
         """Модели каталога. `query` — имя или адрес весов
         (`Qwen/Qwen3-8B`): одни веса — одна модель, её ищут до того, как
@@ -552,13 +563,14 @@ class Looma:
 
     def run(self, model: str, path: str = "/", *, method: str = "POST", body=None,
             headers: Optional[dict] = None, wait: bool = True,
-            build: str = "") -> Union[Answer, Job]:
+            build: str = "", operation: str = "", retry_key: str = "") -> Union[Answer, Job]:
         """Вызов своего API модели: он есть у любой модели на движке автора,
         какие бы языки движок ни объявил, у каждого варианта. Запрос уходит
         службе как есть, ответ возвращается как есть. `model` — `автор/модель`,
         `path` — путь у службы со строкой запроса. `body`: байты, строка или
         объект (уйдёт JSON).
 
+        `operation` выбирает интерфейс автор/операция@версия, путь задаёт исполнитель.
         `wait=False` — долгое вычисление: площадка принимает запрос заданием
         (`Prefer: respond-async`) и доводит до конца сама; ответ — `Job`.
         `build` закрепляет сборку модели (заголовок `X-Looma-Build`)."""
@@ -567,6 +579,12 @@ class Looma:
             raise LoomaError(400, "model: автор/модель, например anna/solver")
         path = "/" + str(path or "/").lstrip("/")
         outgoing = {**self._headers(), **(headers or {})}
+        if operation:
+            import re
+            if (method.upper() != "POST" or path != "/" or
+                    not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}/[a-z][a-z0-9_-]{0,39}@[1-9][0-9]{0,5}", operation)):
+                raise LoomaError(400, "operation: автор/операция@версия, POST без пути")
+            outgoing["X-Looma-Interface"] = operation
         data: Optional[bytes]
         if body is None:
             data = None
@@ -577,6 +595,10 @@ class Looma:
         else:
             data = json.dumps(body, ensure_ascii=False).encode()
             outgoing.setdefault("Content-Type", "application/json")
+        if retry_key:
+            if wait:
+                raise LoomaError(400, "Ключ повтора применим к заданиям (wait=False)")
+            outgoing["Idempotency-Key"] = retry_key
         if not wait:
             outgoing["Prefer"] = "respond-async"
         if build:
@@ -588,10 +610,13 @@ class Looma:
             return Job(self, json.loads(content))
         return Answer(status, head, content)
 
-    def job_create(self, kind: str, body: dict) -> Job:
+    def job_create(self, kind: str, body: dict, *, retry_key: str = "") -> Job:
         """Создать задание. Получить результат можно через Job.wait и Job.content."""
+        headers = self._headers()
+        if retry_key:
+            headers["Idempotency-Key"] = retry_key
         return Job(self, send_json("POST", self.url("/v1/jobs"), {"type": kind, "input": body},
-                                   key=self.key, headers=self._headers(), timeout=120))
+                                   key=self.key, headers=headers, timeout=120))
 
     def job(self, job_id: str) -> Job:
         """Задание по номеру: `run_…`, `cmp_…` и другие."""
@@ -660,6 +685,57 @@ class Apps:
 
     def _post(self, *parts: str, payload=None):
         return send_json("POST", self._url(*parts), payload, key=self.looma.key)
+
+    def documents(self) -> List[dict]:
+        return self._get("documents")["data"]
+
+    def document(self, app: str) -> dict:
+        return self._get(app, "document")
+
+    def _change(self, verb: str, parts: tuple, payload: dict, retry_key: str) -> dict:
+        if not retry_key:
+            raise ValueError("Для изменения документа требуется ключ повтора")
+        return send_json(verb, self._url(*parts), payload, key=self.looma.key,
+                         headers={"Idempotency-Key": retry_key})
+
+    def document_inputs(self) -> List[dict]:
+        return self._get("documents", "inputs")["data"]
+
+    def upload_input(self, name: str, data: bytes) -> dict:
+        url = self._url("documents", "inputs") + "?" + urllib.parse.urlencode({"name": name})
+        _, _, body = request("POST", url, key=self.looma.key, body=data,
+                             headers={"Content-Type": "application/octet-stream"}, follow=False)
+        return json.loads(body)
+
+    def download_input(self, ident: str) -> bytes:
+        return request("GET", self._url("documents", "inputs", ident), key=self.looma.key, follow=False)[2]
+
+    def new_document(self, name: str, *, retry_key: str) -> dict:
+        return self._change("POST", (), {"document": True, "name": name}, retry_key)
+
+    def save_document(self, app: str, revision: int, document: dict, *, retry_key: str) -> dict:
+        return self._change("PUT", (app, "document"),
+                            {"revision": revision, "document": document}, retry_key)
+
+    def prepare_method(self, app: str, revision: int, manifest: str, *, retry_key: str) -> dict:
+        return self._change("POST", (app, "document", "releases"),
+                            {"revision": revision, "manifest": manifest}, retry_key)
+
+    def submit_method(self, app: str, revision: int, release: int, *, retry_key: str) -> dict:
+        return self._change("POST", (app, "document", "submit"),
+                            {"revision": revision, "release": release}, retry_key)
+
+    def try_method(self, app: str, revision: int, release: int, method: str, values: dict,
+                   *, retry_key: str, files: Optional[dict] = None) -> dict:
+        return self._change("POST", (app, "document", "trials"),
+                            {"revision": revision, "release": release,
+                             "method": method, "input": values, **({"files": files} if files else {})}, retry_key)
+
+    def trial(self, app: str, job: str) -> dict:
+        return self._get(app, "document", "trials", job)
+
+    def cancel_trial(self, app: str, job: str) -> dict:
+        return send_json("DELETE", self._url(app, "document", "trials", job), key=self.looma.key)
 
     def list(self) -> List[dict]:
         return self._get()["data"]
@@ -1030,28 +1106,32 @@ class Comfy:
         которых нет нигде; выход, файлы весов, поля, похожие на входы,
         черновик описания вызова (с `extensions`, если граф пользуется
         наборами)."""
-        return send_json("POST", self.looma.url("/api/comfyui/inspect"), {"graph": graph},
+        return send_json("POST", self.looma.url("/v1/engines/looma/comfyui/inspect"), {"input": graph},
                          key=self.looma.key)
 
     def extensions(self) -> list:
         """Наборы узлов, которые можно назвать в модели: одобренные расширения
         движка `looma/comfyui` (свои и открытые) с узлами, загрузчиками и
         папками весов."""
-        return (get_json(self.looma.url("/api/comfyui/extensions"), key=self.looma.key)
+        return (get_json(self.looma.url("/v1/engines/looma/comfyui/extensions"), key=self.looma.key)
                 or {}).get("extensions") or []
 
     def job_graph(self, job_id: str) -> dict:
         """Граф вызова черновика (`cmp_…`), как его прислали (из редактора, kit,
         API): из него делают описание вызова — `looma comfy inspect cmp_…
         --write имя.comfy.yaml`. Новый граф сохраняют в редакторе."""
-        return get_json(self.looma.url(f"/v1/jobs/{_q(job_id)}/graph"), key=self.looma.key)
+        return self.looma.artifact(job_id, "graph")
 
     # ----------------------------------------------- редактор
     def editor(self) -> dict:
         """Адрес редактора ComfyUI площадки: `{url}`. Его открывают в браузере;
         вход — учётной записью витрины и согласием редактору (общий механизм
         прав сервисов)."""
-        return send_json("POST", self.looma.url("/api/comfyui/editor"), {}, key=self.looma.key)
+        card = get_json(self.looma.url("/api/public/market/listings/comfyui"), key=self.looma.key)
+        url = card.get("channels", {}).get("web")
+        if not url:
+            raise ValueError("У редактора нет опубликованного веб-канала")
+        return {"url": url}
 
 
 class Engines:

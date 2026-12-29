@@ -588,7 +588,7 @@ def test_call_own_api_model_and_its_job(api, capsys, tmp_path):
     code, out, err = run(capsys, "call", "anna/solver", "--path", "/tasks?fast=1",
                          "--data", '{"x": 1}')
     assert code == 0, err
-    assert "ответ 200, единиц 3" in out and '"path": "/tasks"' in out
+    assert "ответ 200" in out and '"path": "/tasks"' in out
     method, model, rest, prefer, body = state.runs[-1]
     assert (method, model, rest, prefer, json.loads(body)) == \
         ("POST", "anna/solver", "/tasks", None, {"x": 1})

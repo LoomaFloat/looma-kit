@@ -7,7 +7,6 @@
   отвечает самим файлом ролика (`video/mp4`). Задание, которое видит клиент
   (`/v1/videos`), площадка строит сама поверх этого вызова и хранит итог;
 - счёт идёт по секундам: площадка читает длительность из заголовка mp4.
-  Движок может назвать её сам заголовком `X-Looma-Units`;
 - поля формы модели приходят в `LOOMA_ENGINE_OPTIONS` (здесь `fps`).
 
 Кадры: небо с переходом, по которому идёт солнце, и волны внизу. Цвета берутся
@@ -34,7 +33,6 @@ OPTIONS = json.loads(os.environ.get("LOOMA_ENGINE_OPTIONS") or "{}")
 FPS = max(6, min(30, int(OPTIONS.get("fps") or 24)))
 MAX_SECONDS = 10
 MAX_SIDE = 1280
-CAPABILITIES = {"video": {"tasks": ["frames"], "inputs": [], "limits": {"seconds": MAX_SECONDS}}}
 
 
 def size_of(value) -> tuple:
@@ -117,7 +115,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:                     # noqa: N802
         if urlsplit(self.path).path == "/health":
-            self._json(200, {"status": "ok", "model": MODEL_ID, "capabilities": CAPABILITIES})
+            self._json(200, {"status": "ok", "model": MODEL_ID})
         else:
             self._error(404, "нет такого адреса")
 
@@ -157,7 +155,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Content-Disposition", 'inline; filename="video.mp4"')
         # Секунды ролика: площадка прочтёт их и из mp4, здесь названы явно.
-        self.send_header("X-Looma-Units", f"{count / FPS:.3f}")
         self.end_headers()
         self.wfile.write(data)
 

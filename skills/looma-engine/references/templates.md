@@ -97,7 +97,7 @@ class Handler(BaseHTTPRequestHandler):
             if job.get("result") is None:
                 return self._send(202, b"{}", X_Looma_Progress=job["progress"],
                                   Retry_After=10)
-            return self._send(200, job["result"], X_Looma_Units=1)
+            return self._send(200, job["result"])
         self._send(404, b'{"error": "not found"}')
 
     def do_POST(self) -> None:                                  # noqa: N802
@@ -107,7 +107,7 @@ class Handler(BaseHTTPRequestHandler):
         params = {**OPTIONS, **{k: v[-1] for k, v in parse_qs(url.query).items()},
                   **self._params()}
         if url.path == "/compute":                              # быстрый вызов
-            return self._send(200, compute(STATE["model"], params), X_Looma_Units=1)
+            return self._send(200, compute(STATE["model"], params))
         if url.path == "/long":                                 # долгое вычисление
             number = self.headers.get("X-Looma-Job") or os.urandom(6).hex()
             with LOCK:                                          # повтор не начинает заново
@@ -141,7 +141,7 @@ if __name__ == "__main__":
 - ошибка загрузки: трассировка в лог и выход, а не вечное 503;
 - долгое задание идемпотентно по `X-Looma-Job`: повтор площадки не начинает вторую
   работу;
-- 202 с `X-Looma-Progress` и `Retry-After`, итог 200 с телом и `X-Looma-Units`;
+- 202 с `X-Looma-Progress` и `Retry-After`, итог 200 с телом;
 - `DELETE` снимает задание.
 
 Если вычисление не потокобезопасно (одна модель на карте), ставь задания в очередь

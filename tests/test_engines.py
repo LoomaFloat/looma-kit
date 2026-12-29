@@ -170,8 +170,8 @@ def test_own_api_serves_its_own_routes(own_api):
     status, head, body = _raw(own_api, "POST", "/primes?upto=3000000")
     assert status == 200 and json.loads(body)["primes"] == 216816
     # Своя единица счёта: миллионы проверенных чисел.
-    assert head["X-Looma-Units"] == "3"
-    assert _raw(own_api, "POST", "/primes?upto=1000")[1]["X-Looma-Units"] == "1"
+    assert "X-Looma-Units" not in head
+    assert "X-Looma-Units" not in _raw(own_api, "POST", "/primes?upto=1000")[1]
     # Отказ: статус 400 и выше площадка клиенту не засчитает.
     status, head, _body = _raw(own_api, "POST", "/primes?upto=1")
     assert status == 422 and "X-Looma-Units" not in head
@@ -202,7 +202,7 @@ def test_own_api_long_computation(own_api):
     while status == 202 and time.time() < deadline:
         time.sleep(0.2)
         status, head, body = _raw(own_api, "GET", "/slow/run_abc")
-    assert status == 200 and head["X-Looma-Units"] == "1"
+    assert status == 200 and "X-Looma-Units" not in head
     # Приложенный файл служба скачала сама, по ссылке из задания.
     assert json.loads(body) == {"seconds": 1, "files": {"numbers": {
         "bytes": 4, "sha256": hashlib.sha256(b"1\n2\n").hexdigest()}}}

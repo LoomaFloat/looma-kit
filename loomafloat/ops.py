@@ -703,7 +703,7 @@ def compute_state(doc: dict) -> str:
     return {"cancelled": "снято"}.get(status, status)
 
 
-#: Номер вызова черновика: у него граф берётся с площадки (`/v1/jobs/{id}/graph`).
+#: Номер вызова черновика: у него граф берётся с площадки (`/v1/jobs/{id}/artifacts/graph`).
 DRAFT_ID = re.compile(r"^cmp_[0-9a-f]{8,64}$")
 
 
@@ -1321,11 +1321,11 @@ def environment_text(environment: Optional[dict]) -> str:
 
 #: Что нужно узлу под окружение движка; называется, когда модели некуда встать.
 NODE_NEEDS = {
-    "image": ("узел с Linux и агентом 0.1.75 или новее с engine-env и image. "
+    "image": ("узел с Linux и агентом 0.2.1 или новее с engine-env и image. "
               "Под образ с видеокартой нужны image-gpu и драйвер NVIDIA. "
               "На Mac и в Windows (WSL2) образ не запускается"),
-    "none": "агент 0.1.75 или новее с engine-env на Linux, Windows (WSL2) или Mac",
-    "python": "агент 0.1.75 или новее с engine-env на Linux, Windows (WSL2) или Mac",
+    "none": "агент 0.2.1 или новее с engine-env на Linux, Windows (WSL2) или Mac",
+    "python": "агент 0.2.1 или новее с engine-env на Linux, Windows (WSL2) или Mac",
 }
 
 

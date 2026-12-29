@@ -1,0 +1,20 @@
+name: scene-64
+title: Scene renderer 64
+package: scene_64
+command: [python, -m, scene_64.server]
+kinds: [api]
+requires: {device: [cpu], ram_gib: 1}
+weights: none
+execution:
+  version: 2
+  operations:
+    studio/render@1:
+      path: /compose
+      modes: [sync, job]
+      replay: idempotent
+      input: {tracks: integer, scene: object}
+      output: {text: string}
+      roles: {scene: document}
+      limits:
+        tracks: {min: 1, max: 64}
+      warm_ttl_s: 30

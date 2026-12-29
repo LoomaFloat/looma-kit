@@ -277,3 +277,43 @@ else:
 
 Для опубликованного метода SDK передаёт `n` и `seconds`, только если они заданы при вызове.
 Для прямых вызовов моделей по умолчанию запрашивается одно изображение или пять секунд видео.
+
+## Авторские операции и документы
+
+```python
+from loomafloat import Looma
+
+client = Looma()
+job = client.run("author/scenes", operation="studio/render@1",
+                 body={"scene": {"title": "demo"}, "tracks": 8},
+                 wait=False, retry_key="demo-render-1")
+```
+
+Подставьте имя доступной модели. SDK передаёт `X-Looma-Interface`.
+Путь определяет выбранный движок. Стандартные профили доступны через `client.profiles()`.
+
+Для выпуска из редактора используйте `api = client.apps` с ключом проекта автора.
+
+```python
+app = api.new_document("short-film", retry_key="new-film-1")
+source = {"format": "studio/scene@1", "content": {"title": "demo"},
+          "files": {"scene.json": {"title": "demo"}}}
+saved = api.save_document(app["id"], app["revision"], source, retry_key="save-film-1")
+```
+
+`api.document(app_id)` возвращает актуальную ревизию. При 409 перечитайте её и разрешите
+конфликт. `api.prepare_method(app_id, revision, manifest, retry_key=...)` принимает текст
+`looma.yaml`. В нём укажите `files: {data: scene.json}` и подставьте `{$file: data}`
+в шаблон операции. Номер из `release` используйте для `api.try_method(app_id, revision,
+release, "render", {"tracks": 8}, retry_key=...)` и `api.submit_method(app_id, revision,
+release, retry_key=...)`. Для разных действий нужны разные ключи. Для точного повтора
+используйте тот же ключ. Проверить пробу можно через `api.trial(app_id, job_id)`,
+отменить через `api.cancel_trial(app_id, job_id)`.
+
+Для входных файлов есть `upload_input(name, data)`, `document_inputs()` и
+`download_input(ident)`. Передавайте соответствие имён и ID в `try_method(files=...)`.
+Вложения пробы не становятся публичными файлами релиза.
+
+Редактор, действующий от имени пользователя, передаёт одновременно токен своего
+развёртывания и полученный от шлюза `X-Looma-Account-Key` в запросах к `/v1/apps`.
+Ключ действует в рамках выданного согласия. Хранить его в исходнике или файлах нельзя.

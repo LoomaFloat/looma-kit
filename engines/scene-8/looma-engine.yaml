@@ -1,0 +1,20 @@
+name: scene-8
+title: Scene renderer 8
+package: scene_8
+command: [python, -m, scene_8.server]
+kinds: [api]
+requires: {device: [cpu], ram_gib: 1}
+weights: none
+execution:
+  version: 2
+  operations:
+    studio/render@1:
+      path: /render
+      modes: [sync, job]
+      replay: idempotent
+      input: {tracks: integer, scene: object}
+      output: {text: string}
+      roles: {scene: document}
+      limits:
+        tracks: {min: 1, max: 8}
+      warm_ttl_s: 30
