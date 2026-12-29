@@ -4,7 +4,7 @@ description: Свой код на видеокарте Looma Float: движок
 license: MIT
 compatibility: Нужны CLI looma (github.com/LoomaFloat/looma-kit), вход `looma login` и имя автора; для проверки на своём узле машина с NVIDIA.
 metadata:
-  version: "0.17.0"
+  version: "0.17.1"
   homepage: "https://github.com/LoomaFloat/looma-kit"
 ---
 

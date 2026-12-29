@@ -26,6 +26,7 @@ def test_scene(size):
         try:
             with urlopen(url + "/health", timeout=3) as health:
                 assert health.status == 200
+                assert json.load(health)["status"] == "ok"
             for n in (8, 16, 65):
                 data = json.dumps({"tracks": n, "scene": {"title": "Demo"}}).encode()
                 if n <= size:
